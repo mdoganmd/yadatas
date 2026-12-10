@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="168 164 688 688" width="1024" height="1024" role="img" aria-label="Yadataş işareti — yalnız belge varyasyonu">
+  <!-- Zumrut tas (sol yari, ozgun logodan) -->
+  <g id="tas">
+    <path id="tas-govde" fill="#19B683" d="M510,164 L634,350 Q638,356 633,362 L467,580 Q462,586 463,594 L493.5,851 L214,686.5 L214,334 Z"/>
+    <polygon id="tas-ust-sol" fill="#46D59F" points="510,164 437,292 214,334"/>
+    <polygon id="tas-ust-sag" fill="#1CB481" points="510,164 634,350 524,391 430,298"/>
+    <polygon id="tas-sol-dik" fill="#1DB783" points="214,334 312,386 309,415 214,686.5"/>
+    <polygon id="tas-sol-golge" fill="#0F9570" points="309,415 311,622 214,686.5"/>
+    <polygon id="tas-sag-golge" fill="#119570" points="634,356 524,391 472,570 395,678 494,852 463,594 467,580 633,362"/>
+    <polygon id="tas-alt-koyu" fill="#097857" points="214,686.5 311,622 395,678 494,852"/>
+    <polygon id="tas-alt-taban" fill="#0C8260" points="214,686.5 494,852 493.5,851 300,730"/>
+    <polygon id="tas-alt-sag" fill="#0D936E" points="395,678 463,594 493.5,851"/>
+    <!-- Acik yesil damarlar -->
+    <path id="damar-y" fill="#63E6B7" d="M508,165 C494,196 468,238 448,274 C441,288 440,299 452,306 C476,328 506,360 526,389 C502,372 470,346 436,322 C410,338 360,372 322,396 C312,394 308,388 306,384 C340,360 400,318 430,296 C436,290 440,278 446,266 C466,232 492,190 508,165 Z"/>
+    <path id="damar-sol" fill="#5CE3B4" d="M215,334 Q268,356 311,382 L309,394 Q262,364 215,334 Z"/>
+    <path id="damar-sap" fill="#53E6B0" d="M303,388 Q312,380 321,390 L315,620 Q312,626 309,620 Z"/>
+    <path id="damar-alt-sol" fill="#3FCB9C" d="M214,687 Q260,650 305,621 Q311,623 314,628 Q265,658 216,689 Z"/>
+    <path id="damar-alt-sag" fill="#4FDCAB" d="M304,622 Q312,614 318,620 L402,688 Q408,696 404,702 L306,632 Z"/>
+  </g>
+  <!-- Tek belge sayfasi (sag yari) -->
+  <g id="belge">
+    <!-- Sayfa govdesi (dis altigen bicimini korur, sag ustte kompakt kose kivrımı) -->
+    <path id="belge-govde" fill="#E2EEF8" d="M535,178 L754,304 L809,399 L809,686.5 L515,851 L485,595 Q484,587 489,581 L656,362 Q660,356 656,350 Z"/>
+    <!-- Alt-sag golge seridi (alt kenara paralel kagit derinligi) -->
+    <polygon id="belge-alt-golge" fill="#C9DFEE" points="809,629 809,686.5 515,851 508,796"/>
+    <!-- Zikzak kirilma sol kenar seridi (tek parca akici golge) -->
+    <path id="belge-sol-ust-serit" fill="#A5E2EE" d="M535,178 L656,350 L669,354 L658,360 L544,205 Z"/>
+    <path id="belge-sol-serit" fill="#7DD3E1" d="M656,350 Q660,356 656,362 L489,581 Q484,587 485,595 L515,851 L529,843 L500,595 Q499,588 504,582 L672,363 Q676,356 670,350 Z"/>
+    <!-- Kose kivrımı golgesi ve turkuaz kivrim -->
+    <polygon id="belge-kivrim-golge" fill="#B5CADB" points="754,368 809,399 746,384"/>
+    <polygon id="belge-kivrim" fill="#14B8A6" points="754,304 754,368 809,399"/>
+    <!-- Belge satir cizgileri (turkuaz) -->
+    <g id="belge-satirlar">
+      <rect id="satir-1" x="622" y="466" width="144" height="26" rx="5" fill="#0B6E64"/>
+      <rect id="satir-2" x="578" y="524" width="188" height="26" rx="5" fill="#14B8A6"/>
+      <rect id="satir-3" x="542" y="582" width="224" height="26" rx="5" fill="#14B8A6"/>
+      <rect id="satir-4" x="542" y="640" width="148" height="26" rx="5" fill="#14B8A6"/>
+    </g>
+  </g>
+</svg>

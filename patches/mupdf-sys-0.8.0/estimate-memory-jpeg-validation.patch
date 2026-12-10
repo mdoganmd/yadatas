@@ -1,0 +1,188 @@
+--- a/wrapper/wrapper.h
++++ b/wrapper/wrapper.h
+@@ -3,6 +3,10 @@
+ #include "mupdf/pdf.h"
+ struct mupdf_error;
+ 
++pdf_document *mupdf_pdf_open_document_from_shared(fz_context *ctx, const unsigned char *bytes, size_t len,
++        void *owner, fz_stream_drop_fn *drop, struct mupdf_error **errptr);
++int64_t mupdf_pdf_measure_document(fz_context *ctx, pdf_document *pdf, pdf_write_options pwo, struct mupdf_error **errptr);
++int mupdf_jpeg_decodes_cleanly(fz_context *ctx, const unsigned char *bytes, size_t len, struct mupdf_error **errptr);
+ void mupdf_os_random_32(fz_context *ctx, unsigned char *out, struct mupdf_error **errptr);
+ int mupdf_pdf_filter_yadatas_marked_contents(fz_context *ctx, pdf_document *doc, pdf_obj *page, int ocg, int rewrite, struct mupdf_error **errptr);
+ fz_image *mupdf_pdf_load_page_info_image(fz_context *ctx, pdf_document *doc, pdf_obj *obj, struct mupdf_error **errptr);
+--- a/wrapper/pdf_document.c
++++ b/wrapper/pdf_document.c
+@@ -92,6 +92,74 @@
+         mupdf_save_error(ctx, errptr);
+     }
+     return buf;
++}
++
++pdf_document *mupdf_pdf_open_document_from_shared(fz_context *ctx, const unsigned char *bytes, size_t len,
++        void *owner, fz_stream_drop_fn *drop, mupdf_error_t **errptr)
++{
++    pdf_document *pdf = NULL;
++    fz_stream *stream = NULL;
++    fz_var(stream);
++    fz_try(ctx)
++    {
++        stream = fz_open_memory(ctx, bytes, len);
++        /* Baytların ömrü Rust belgesine değil, MuPDF akışına bağlıdır. */
++        stream->state = owner;
++        stream->drop = drop;
++        pdf = pdf_open_document_with_stream(ctx, stream);
++    }
++    fz_always(ctx)
++    {
++        if (stream)
++            fz_drop_stream(ctx, stream);
++        else
++            drop(ctx, owner);
++    }
++    fz_catch(ctx)
++    {
++        mupdf_save_error(ctx, errptr);
++    }
++    return pdf;
++}
++
++static void measure_pdf_write(fz_context *ctx, void *state, const void *data, size_t size)
++{
++    *(int64_t *)state += (int64_t)size;
++}
++
++static int64_t measure_pdf_tell(fz_context *ctx, void *state)
++{
++    return *(int64_t *)state;
++}
++
++int64_t mupdf_pdf_measure_document(fz_context *ctx, pdf_document *pdf, pdf_write_options pwo, mupdf_error_t **errptr)
++{
++    fz_output *out = NULL;
++    int64_t size = 0;
++    fz_var(out);
++    fz_var(size);
++    fz_try(ctx)
++    {
++        out = fz_new_output(ctx, 0, &size, measure_pdf_write, NULL, NULL);
++        out->tell = measure_pdf_tell;
++        pdf_write_document(ctx, pdf, out, &pwo);
++        fz_close_output(ctx, out);
++    }
++    fz_always(ctx)
++    {
++        fz_drop_output(ctx, out);
++    }
++    fz_catch(ctx)
++    {
++        mupdf_save_error(ctx, errptr);
++    }
++    return size;
++}
++
++int mupdf_jpeg_decodes_cleanly(fz_context *ctx, const unsigned char *bytes, size_t len, mupdf_error_t **errptr)
++{
++    extern int fz_jpeg_decodes_cleanly(fz_context *, const unsigned char *, size_t);
++    TRY_CATCH(int, 0, fz_jpeg_decodes_cleanly(ctx, bytes, len));
+ }
+ 
+ void mupdf_os_random_32(fz_context *ctx, unsigned char *out, mupdf_error_t **errptr)
+--- a/mupdf/source/fitz/load-jpeg.c
++++ b/mupdf/source/fitz/load-jpeg.c
+@@ -103,6 +103,19 @@
+ 	fz_throw(ctx, FZ_ERROR_LIBRARY, "jpeg error: %s", msg);
+ }
+ 
++static void strict_jpeg_message(j_common_ptr cinfo, int level)
++{
++	if (level < 0)
++		error_exit(cinfo);
++}
++
++static boolean strict_jpeg_eof(j_decompress_ptr cinfo)
++{
++	/* Libjpeg eksik veriyi sahte EOI ile tamamlamasın. */
++	fz_throw(JZ_CTX_FROM_CINFO(cinfo), FZ_ERROR_FORMAT, "truncated jpeg");
++	return 0;
++}
++
+ static void init_source(j_decompress_ptr cinfo)
+ {
+ 	/* nothing to do */
+@@ -361,8 +374,8 @@
+ 		p[i] = 255 - p[i];
+ }
+ 
+-fz_pixmap *
+-fz_load_jpeg(fz_context *ctx, const unsigned char *rbuf, size_t rlen)
++static fz_pixmap *
++load_jpeg(fz_context *ctx, const unsigned char *rbuf, size_t rlen, int strict)
+ {
+ 	struct jpeg_decompress_struct cinfo;
+ 	struct jpeg_error_mgr err;
+@@ -384,6 +397,8 @@
+ 	cinfo.global_state = 0;
+ 	cinfo.err = jpeg_std_error(&err);
+ 	err.output_message = output_message;
++	if (strict)
++		err.emit_message = strict_jpeg_message;
+ 	err.error_exit = error_exit;
+ 
+ 	cinfo.client_data = NULL;
+@@ -395,7 +410,7 @@
+ 
+ 		cinfo.src = &src;
+ 		src.init_source = init_source;
+-		src.fill_input_buffer = fill_input_buffer;
++		src.fill_input_buffer = strict ? strict_jpeg_eof : fill_input_buffer;
+ 		src.skip_input_data = skip_input_data;
+ 		src.resync_to_restart = jpeg_resync_to_restart;
+ 		src.term_source = term_source;
+@@ -461,6 +476,8 @@
+ 			}
+ 			dp += stride;
+ 		}
++		if (strict)
++			jpeg_finish_decompress(&cinfo);
+ 	}
+ 	fz_always(ctx)
+ 	{
+@@ -490,6 +507,37 @@
+ 	}
+ 
+ 	return image;
++}
++
++fz_pixmap *
++fz_load_jpeg(fz_context *ctx, const unsigned char *bytes, size_t len)
++{
++	return load_jpeg(ctx, bytes, len, 0);
++}
++
++static void mark_jpeg_warning(void *user, const char *message)
++{
++	*(int *)user = 1;
++}
++
++int fz_jpeg_decodes_cleanly(fz_context *ctx, const unsigned char *bytes, size_t len)
++{
++	void *user;
++	fz_warning_cb *previous = fz_warning_callback(ctx, &user);
++	int warned = 0;
++	fz_var(warned);
++	fz_flush_warnings(ctx);
++	fz_set_warning_callback(ctx, mark_jpeg_warning, &warned);
++	fz_try(ctx)
++		fz_drop_pixmap(ctx, load_jpeg(ctx, bytes, len, 1));
++	fz_always(ctx)
++	{
++		fz_flush_warnings(ctx);
++		fz_set_warning_callback(ctx, previous, user);
++	}
++	fz_catch(ctx)
++		fz_rethrow(ctx);
++	return !warned;
+ }
+ 
+ void

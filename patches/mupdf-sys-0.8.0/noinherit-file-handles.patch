@@ -1,0 +1,75 @@
+diff --git a/build.rs b/build.rs
+index 5da1d48..e1b0f3e 100644
+--- a/build.rs
++++ b/build.rs
+@@ -40,6 +40,8 @@ fn run() -> Result<()> {
+     })?;
+ 
+     let src_dir = current_dir().unwrap().join("mupdf");
++    println!("cargo:rerun-if-changed=mupdf/source/fitz/stream-open.c");
++    println!("cargo:rerun-if-changed=mupdf/source/fitz/time.c");
+     let out_dir =
+         PathBuf::from(env::var_os("OUT_DIR").ok_or("Missing OUT_DIR environment variable")?);
+ 
+diff --git a/mupdf/source/fitz/stream-open.c b/mupdf/source/fitz/stream-open.c
+index 932a140..ba16918 100644
+--- a/mupdf/source/fitz/stream-open.c
++++ b/mupdf/source/fitz/stream-open.c
+@@ -297,7 +297,7 @@ fz_try_open_file(fz_context *ctx, const char *name)
+ fz_stream *
+ fz_open_file_w(fz_context *ctx, const wchar_t *name)
+ {
+-	FILE *file = _wfopen(name, L"rb");
++	FILE *file = _wfopen(name, L"rbN");
+ 	if (file == NULL)
+ 		fz_throw(ctx, FZ_ERROR_SYSTEM, "cannot open file %ls: %s", name, strerror(errno));
+ 
+diff --git a/mupdf/source/fitz/time.c b/mupdf/source/fitz/time.c
+index b33edc5..ec58ac3 100644
+--- a/mupdf/source/fitz/time.c
++++ b/mupdf/source/fitz/time.c
+@@ -89,13 +89,13 @@ utf8_from_wchar(const wchar_t *s)
+ }
+ 
+ static wchar_t *
+-wchar_from_utf8(const char *s)
++wchar_from_utf8_with_suffix(const char *s, wchar_t suffix)
+ {
+ 	wchar_t *d, *r;
+ 	int c;
+ 	/* This allocation is larger than we need, but it's guaranteed
+ 	 * to be safe. */
+-	r = d = malloc((strlen(s) + 1) * sizeof(wchar_t));
++	r = d = malloc((strlen(s) + 1 + (suffix != 0)) * sizeof(wchar_t));
+ 	if (!r)
+ 		return NULL;
+ 	while (*s) {
+@@ -110,10 +110,18 @@ wchar_from_utf8(const char *s)
+ 		}
+ 		*d++ = c;
+ 	}
++	if (suffix)
++		*d++ = suffix;
+ 	*d = 0;
+ 	return r;
+ }
+ 
++static wchar_t *
++wchar_from_utf8(const char *s)
++{
++	return wchar_from_utf8_with_suffix(s, 0);
++}
++
+ void *
+ fz_fopen_utf8(const char *name, const char *mode)
+ {
+@@ -126,7 +134,8 @@ fz_fopen_utf8(const char *name, const char *mode)
+ 		return NULL;
+ 	}
+ 
+-	wmode = wchar_from_utf8(mode);
++	/* Prevent child processes from keeping files open. */
++	wmode = wchar_from_utf8_with_suffix(mode, L'N');
+ 	if (wmode == NULL)
+ 	{
+ 		free(wname);

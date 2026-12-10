@@ -1,0 +1,133 @@
+diff --git a/build.rs b/build.rs
+index 706130f..9d79a83 100644
+--- a/build.rs
++++ b/build.rs
+@@ -42,6 +42,7 @@ fn run() -> Result<()> {
+     println!("cargo:rerun-if-changed=mupdf/source/fitz/output-jpeg.c");
+     println!("cargo:rerun-if-changed=mupdf/source/fitz/output-docx.c");
+     println!("cargo:rerun-if-changed=mupdf/thirdparty/extract/src/docx.c");
++    println!("cargo:rerun-if-changed=mupdf/thirdparty/extract/src/extract.c");
+     println!("cargo:rerun-if-changed=mupdf/source/fitz/random.c");
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-crypt.c");
+     if fs::read_dir("mupdf").map_or(true, |d| d.count() == 0) {
+diff --git a/mupdf/source/fitz/output-docx.c b/mupdf/source/fitz/output-docx.c
+index d7eb3cb..882bd91 100644
+--- a/mupdf/source/fitz/output-docx.c
++++ b/mupdf/source/fitz/output-docx.c
+@@ -171,6 +171,67 @@ static void writer_image_free(void *handle, void *image_data)
+ 	fz_free(writer->ctx, image_data);
+ }
+ 
++/*
++ * PDF App: SMask/Mask'li resim PNG'ye alfa kanaliyla yazilir (fz_new_buffer_from_image_as_png
++ * maskeyi atar, saydam yerler siyah kalirdi). Maske yoksa ya da cozulemezse eski yol.
++ */
++static fz_buffer *image_as_png_with_mask(fz_context *ctx, fz_image *img)
++{
++	fz_pixmap *pix = NULL, *rgb = NULL, *mask = NULL, *rgba = NULL, *tmp;
++	fz_buffer *buf = NULL;
++	int x, y;
++
++	if (!img->mask || img->imagemask)
++		return fz_new_buffer_from_image_as_png(ctx, img, fz_default_color_params);
++	fz_var(pix);
++	fz_var(rgb);
++	fz_var(mask);
++	fz_var(rgba);
++	fz_try(ctx)
++	{
++		pix = fz_get_pixmap_from_image(ctx, img, NULL, NULL, NULL, NULL);
++		if (pix->alpha)
++			buf = fz_new_buffer_from_pixmap_as_png(ctx, pix, fz_default_color_params);
++		else
++		{
++			mask = fz_get_pixmap_from_image(ctx, img->mask, NULL, NULL, NULL, NULL);
++			if (mask->w != pix->w || mask->h != pix->h)
++			{
++				tmp = fz_scale_pixmap(ctx, mask, 0, 0, (float) pix->w, (float) pix->h, NULL);
++				fz_drop_pixmap(ctx, mask);
++				mask = tmp;
++			}
++			rgb = fz_convert_pixmap(ctx, pix, fz_device_rgb(ctx), NULL, NULL, fz_default_color_params, 0);
++			rgba = fz_new_pixmap(ctx, fz_device_rgb(ctx), pix->w, pix->h, NULL, 1);
++			for (y = 0; y < pix->h; y++)
++			{
++				const unsigned char *c = rgb->samples + (size_t) y * rgb->stride;
++				const unsigned char *m = mask->samples + (size_t) y * mask->stride;
++				unsigned char *d = rgba->samples + (size_t) y * rgba->stride;
++				for (x = 0; x < pix->w; x++, c += 3, m += mask->n, d += 4)
++				{
++					/* Piksel haritasi onceden carpilmis alfa ister; PNG yazici carpimi geri alir. */
++					d[0] = fz_mul255(c[0], *m);
++					d[1] = fz_mul255(c[1], *m);
++					d[2] = fz_mul255(c[2], *m);
++					d[3] = *m;
++				}
++			}
++			buf = fz_new_buffer_from_pixmap_as_png(ctx, rgba, fz_default_color_params);
++		}
++	}
++	fz_always(ctx)
++	{
++		fz_drop_pixmap(ctx, pix);
++		fz_drop_pixmap(ctx, rgb);
++		fz_drop_pixmap(ctx, mask);
++		fz_drop_pixmap(ctx, rgba);
++	}
++	fz_catch(ctx)
++		fz_rethrow(ctx);
++	return buf;
++}
++
+ static void dev_fill_image(fz_context *ctx, fz_device *dev_, fz_image *img, fz_matrix ctm, float alpha, fz_color_params color_params)
+ {
+ 	fz_docx_device *dev = (fz_docx_device*) dev_;
+@@ -202,7 +263,7 @@ static void dev_fill_image(fz_context *ctx, fz_device *dev_, fz_image *img, fz_m
+ 		fz_var(type);
+ 		fz_try(ctx)
+ 		{
+-			if (compressed && compressed->buffer && compressed->params.type == FZ_IMAGE_JPEG
++			if (compressed && compressed->buffer && compressed->params.type == FZ_IMAGE_JPEG && !img->mask
+ 				&& img->colorspace && (fz_colorspace_is_gray(ctx, img->colorspace) || fz_colorspace_is_rgb(ctx, img->colorspace)))
+ 			{
+ 				unsigned char *src;
+@@ -213,7 +274,7 @@ static void dev_fill_image(fz_context *ctx, fz_device *dev_, fz_image *img, fz_m
+ 			}
+ 			else
+ 			{
+-				png = fz_new_buffer_from_image_as_png(ctx, img, fz_default_color_params);
++				png = image_as_png_with_mask(ctx, img);
+ 				datasize = fz_buffer_extract(ctx, png, &data);
+ 				type = "png";
+ 			}
+diff --git a/mupdf/thirdparty/extract/src/extract.c b/mupdf/thirdparty/extract/src/extract.c
+index 866261b..7255d55 100644
+--- a/mupdf/thirdparty/extract/src/extract.c
++++ b/mupdf/thirdparty/extract/src/extract.c
+@@ -477,7 +477,8 @@ extract_document_images(extract_alloc_t *alloc, document_t *document, images_t *
+ {
+ 	int     e = -1;
+ 	int      p;
+-	images_t images = {0};
++	/* PDF App: sayfa basina cagrilir; onceki sayfalarin resimleri korunur (eskiden ustune yazilip kayboluyordu). */
++	images_t images = *o_images;
+ 
+ 	outf("extract_document_images(): images.images_num=%i", images.images_num);
+ 	for (p=0; p<document->pages_num; ++p)
+@@ -537,14 +538,8 @@ extract_document_images(extract_alloc_t *alloc, document_t *document, images_t *
+ 	e = 0;
+ end:
+ 
+-	if (e)
+-	{
+-		extract_free(alloc, &images.images);
+-	}
+-	else
+-	{
+-		*o_images = images;
+-	}
++	/* Hatada da kayitli resimler *o_images'te kalir (extract_end serbest birakir). */
++	*o_images = images;
+ 
+ 	return e;
+ }

@@ -1,0 +1,118 @@
+--- a/wrapper/wrapper.h
++++ b/wrapper/wrapper.h
+@@ -5,7 +5,8 @@
+ 
+ pdf_document *mupdf_pdf_open_document_from_shared(fz_context *ctx, const unsigned char *bytes, size_t len,
+         void *owner, fz_stream_drop_fn *drop, struct mupdf_error **errptr);
+-int64_t mupdf_pdf_measure_document(fz_context *ctx, pdf_document *pdf, pdf_write_options pwo, struct mupdf_error **errptr);
++int64_t mupdf_pdf_measure_document(fz_context *ctx, pdf_document *pdf, pdf_write_options pwo,
++        int *images, int64_t *image_bytes, struct mupdf_error **errptr);
+ int mupdf_jpeg_decodes_cleanly(fz_context *ctx, const unsigned char *bytes, size_t len, struct mupdf_error **errptr);
+ void mupdf_os_random_32(fz_context *ctx, unsigned char *out, struct mupdf_error **errptr);
+ int mupdf_pdf_filter_yadatas_marked_contents(fz_context *ctx, pdf_document *doc, pdf_obj *page, int ocg, int rewrite, struct mupdf_error **errptr);
+--- a/wrapper/pdf_document.c
++++ b/wrapper/pdf_document.c
+@@ -132,8 +132,11 @@
+     return *(int64_t *)state;
+ }
+ 
+-int64_t mupdf_pdf_measure_document(fz_context *ctx, pdf_document *pdf, pdf_write_options pwo, mupdf_error_t **errptr)
+-{
++int64_t mupdf_pdf_measure_document(fz_context *ctx, pdf_document *pdf, pdf_write_options pwo,
++        int *images, int64_t *image_bytes, mupdf_error_t **errptr)
++{
++    extern void pdf_write_document_measured(fz_context *, pdf_document *, fz_output *,
++            const pdf_write_options *, int *, int64_t *);
+     fz_output *out = NULL;
+     int64_t size = 0;
+     fz_var(out);
+@@ -142,7 +145,7 @@
+     {
+         out = fz_new_output(ctx, 0, &size, measure_pdf_write, NULL, NULL);
+         out->tell = measure_pdf_tell;
+-        pdf_write_document(ctx, pdf, out, &pwo);
++        pdf_write_document_measured(ctx, pdf, out, &pwo, images, image_bytes);
+         fz_close_output(ctx, out);
+     }
+     fz_always(ctx)
+--- a/mupdf/source/pdf/pdf-write.c
++++ b/mupdf/source/pdf/pdf-write.c
+@@ -43,6 +43,8 @@
+ typedef struct
+ {
+ 	fz_output *out;
++	int *image_count;
++	int64_t *image_bytes;
+ 
+ 	int do_incremental;
+ 	int do_tight;
+@@ -819,6 +821,16 @@
+ 	fz_write_data(ctx, (fz_output *)arg, data, len);
+ }
+ 
++static void measure_image_stream(fz_context *ctx, pdf_write_state *opts, pdf_obj *obj)
++{
++	/* Yalnız yazılmış, çöp toplama ve sıkıştırma sonrası görseller sayılır. */
++	if (opts->image_count && pdf_name_eq(ctx, pdf_dict_get(ctx, obj, PDF_NAME(Subtype)), PDF_NAME(Image)))
++	{
++		++*opts->image_count;
++		*opts->image_bytes += pdf_dict_get_int64(ctx, obj, PDF_NAME(Length));
++	}
++}
++
+ static void copystream(fz_context *ctx, pdf_document *doc, pdf_write_state *opts, pdf_obj *obj_orig, int num, int gen, int do_deflate, int unenc)
+ {
+ 	fz_buffer *tmp_unhex = NULL, *tmp_comp = NULL, *tmp_hex = NULL, *buf = NULL;
+@@ -899,6 +911,7 @@
+ 			pdf_encrypt_data(ctx, opts->crypt, num, gen, write_data, opts->out, data, len);
+ 		}
+ 
++		measure_image_stream(ctx, opts, obj);
+ 		fz_write_string(ctx, opts->out, "\nendstream\nendobj\n\n");
+ 	}
+ 	fz_always(ctx)
+@@ -988,6 +1001,7 @@
+ 			pdf_encrypt_data(ctx, opts->crypt, num, gen, write_data, opts->out, data, len);
+ 		}
+ 
++		measure_image_stream(ctx, opts, obj);
+ 		fz_write_string(ctx, opts->out, "\nendstream\nendobj\n\n");
+ 	}
+ 	fz_always(ctx)
+@@ -2709,7 +2723,8 @@
+ 	return 0;
+ }
+ 
+-void pdf_write_document(fz_context *ctx, pdf_document *doc, fz_output *out, const pdf_write_options *in_opts)
++void pdf_write_document_measured(fz_context *ctx, pdf_document *doc, fz_output *out,
++	const pdf_write_options *in_opts, int *images, int64_t *image_bytes)
+ {
+ 	pdf_write_options opts_defaults = pdf_default_write_options;
+ 	pdf_write_state opts = { 0 };
+@@ -2751,8 +2766,15 @@
+ 	prepare_for_save(ctx, doc, in_opts);
+ 
+ 	opts.out = out;
++	opts.image_count = images;
++	opts.image_bytes = image_bytes;
+ 
+ 	do_pdf_save_document(ctx, doc, &opts, in_opts);
++}
++
++void pdf_write_document(fz_context *ctx, pdf_document *doc, fz_output *out, const pdf_write_options *in_opts)
++{
++	pdf_write_document_measured(ctx, doc, out, in_opts, NULL, NULL);
+ }
+ 
+ void pdf_save_document(fz_context *ctx, pdf_document *doc, const char *filename, const pdf_write_options *in_opts)
+--- a/build.rs
++++ b/build.rs
+@@ -33,6 +33,8 @@
+     // PDF App: cc emits rerun-if-env-changed, which turns off rebuild-on-change; rebuild when the patched file changes.
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-store.c");
+     println!("cargo:rerun-if-changed=wrapper/pdf_document.c");
++    println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-write.c");
++    println!("cargo:rerun-if-changed=mupdf/source/fitz/load-jpeg.c");
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-image-rewriter.c");
+     println!("cargo:rerun-if-changed=mupdf/source/fitz/output-jpeg.c");
+     println!("cargo:rerun-if-changed=mupdf/source/fitz/random.c");

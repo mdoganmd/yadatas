@@ -1,0 +1,21 @@
+[package]
+name = "pdf-core"
+version = "1.0.1"
+edition = "2021"
+license = "AGPL-3.0-only"
+
+[dependencies]
+mupdf = { version = "0.8", default-features = false, features = ["base14-fonts", "docx-output"] }
+pulldown-cmark = { version = "0.13.6", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tiff = { version = "0.11.3", default-features = false, features = ["deflate", "lzw"] }
+imageproc = { version = "0.27", default-features = false }
+image = { version = "0.25", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+windows = { version = "=0.62.2", features = ["Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Win32_Security_Cryptography", "Win32_System_Com", "Win32_System_Time", "Win32_System_WinRT"] }
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }

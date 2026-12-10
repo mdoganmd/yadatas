@@ -1,0 +1,49 @@
+diff --git a/build.rs b/build.rs
+--- a/build.rs
++++ b/build.rs
+@@ -36,6 +36,7 @@ fn run() -> Result<()> {
+     println!("cargo:rerun-if-changed=wrapper/writer.c");
+     println!("cargo:rerun-if-changed=wrapper/text.c");
+     println!("cargo:rerun-if-changed=wrapper/archive.c");
++    println!("cargo:rerun-if-changed=wrapper/story.c");
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-write.c");
+     println!("cargo:rerun-if-changed=mupdf/source/fitz/load-jpeg.c");
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-image-rewriter.c");
+diff --git a/wrapper/story.c b/wrapper/story.c
+new file mode 100644
+--- /dev/null
++++ b/wrapper/story.c
+@@ -0,0 +1,33 @@
++#include "internal.h"
++
++/* Sayfa dizgisi (fz_story): HTML'i sayfalara dizer. Cagrilarin hepsi fz_try icindedir; longjmp Rust'a sizmaz. */
++fz_archive *mupdf_new_tree_archive(fz_context *ctx, mupdf_error_t **errptr)
++{
++    TRY_CATCH(fz_archive*, NULL, fz_new_tree_archive(ctx, NULL));
++}
++
++void mupdf_tree_archive_add_data(fz_context *ctx, fz_archive *archive, const char *name, const unsigned char *data, size_t size, mupdf_error_t **errptr)
++{
++    TRY_CATCH_VOID(fz_tree_archive_add_data(ctx, archive, name, data, size));
++}
++
++fz_story *mupdf_new_story(fz_context *ctx, fz_buffer *buf, const char *user_css, float em, fz_archive *dir, mupdf_error_t **errptr)
++{
++    TRY_CATCH(fz_story*, NULL, fz_new_story(ctx, buf, user_css, em, dir));
++}
++
++int mupdf_place_story(fz_context *ctx, fz_story *story, fz_rect where, fz_rect *filled, mupdf_error_t **errptr)
++{
++    TRY_CATCH(int, 0, fz_place_story(ctx, story, where, filled));
++}
++
++void mupdf_draw_story(fz_context *ctx, fz_story *story, fz_device *dev, fz_matrix ctm, mupdf_error_t **errptr)
++{
++    TRY_CATCH_VOID(fz_draw_story(ctx, story, dev, ctm));
++}
++
++/* Geri cagri fz_try disindan cagrilir; Rust tarafi paniklememeli (catch_unwind). */
++void mupdf_story_positions(fz_context *ctx, fz_story *story, fz_story_position_callback *cb, void *arg, mupdf_error_t **errptr)
++{
++    TRY_CATCH_VOID(fz_story_positions(ctx, story, cb, arg));
++}

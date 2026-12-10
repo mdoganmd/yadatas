@@ -1,0 +1,973 @@
+diff --git a/build.rs b/build.rs
+index 5da1d48..f830b67 100644
+--- a/build.rs
++++ b/build.rs
+@@ -26,6 +26,9 @@ fn main() {
+ }
+ 
+ fn run() -> Result<()> {
++    println!("cargo:rerun-if-changed=mupdf/include/mupdf/pdf/interpret.h");
++    println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-op-filter.c");
++    println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-op-run.c");
+     // PDF App: cc emits rerun-if-env-changed, which turns off rebuild-on-change; rebuild when the patched file changes.
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-store.c");
+     println!("cargo:rerun-if-changed=wrapper/pdf_document.c");
+diff --git a/mupdf/include/mupdf/pdf/interpret.h b/mupdf/include/mupdf/pdf/interpret.h
+index b834b8e..c53e56d 100644
+--- a/mupdf/include/mupdf/pdf/interpret.h
++++ b/mupdf/include/mupdf/pdf/interpret.h
+@@ -383,6 +383,7 @@ typedef struct
+ 	int (*text_filter)(fz_context *ctx, void *opaque, int *ucsbuf, int ucslen, fz_matrix trm, fz_matrix ctm, fz_rect bbox, int tr, float ca, float CA);
+ 	void (*after_text_object)(fz_context *ctx, void *opaque, pdf_document *doc, pdf_processor *chain, fz_matrix ctm);
+ 	int (*culler)(fz_context *ctx, void *opaque, fz_rect bbox, fz_cull_type type);
++	unsigned int removed_characters;
+ }
+ pdf_sanitize_filter_options;
+ 
+diff --git a/mupdf/source/pdf/pdf-op-filter.c b/mupdf/source/pdf/pdf-op-filter.c
+index f485c49..0d05059 100644
+--- a/mupdf/source/pdf/pdf-op-filter.c
++++ b/mupdf/source/pdf/pdf-op-filter.c
+@@ -89,13 +89,6 @@ typedef struct filter_gstate
+ 	float CA;
+ } filter_gstate;
+ 
+-typedef struct
+-{
+-	char *utf8;
+-	int edited;
+-	int pos;
+-} editable_str;
+-
+ typedef struct tag_record
+ {
+ 	int bdc;
+@@ -103,10 +96,12 @@ typedef struct tag_record
+ 	pdf_obj *raw;
+ 	pdf_obj *cooked;
+ 
+-	int mcid_num;
+ 	pdf_obj *mcid_obj;
+-	editable_str alt;
+-	editable_str actualtext;
++	int mcid_num;
++	int own_properties;
++	unsigned int span_id;
++	int struct_noted;
++	int span_touched;
+ 
+ 	struct tag_record *prev;
+ } tag_record;
+@@ -225,6 +220,152 @@ filter_pop(fz_context *ctx, pdf_sanitize_processor *p)
+ 	return 0;
+ }
+ 
++/* Silinen harflerin dokunduğu etiketli parçalar (bağımsız doğrulama için): (tür, a, b) üçlüleri. Tür 0: `YadatasSpan<a>`
++ * adlı özellik sözlüğü; tür 1: yapı öğesi (a: StructParents anahtarı, b: MCID). İş parçacığına özeldir; `pdf_redact_touched_take` boşaltır. */
++#ifdef _MSC_VER
++#define YA_TLS __declspec(thread)
++#else
++#define YA_TLS _Thread_local
++#endif
++static YA_TLS unsigned int span_counter;
++static YA_TLS int *touched_items;
++static YA_TLS int touched_len;
++static YA_TLS int touched_cap;
++
++static void
++note_touched(fz_context *ctx, int kind, int a, int b)
++{
++	if (touched_len + 3 > touched_cap)
++	{
++		int cap = touched_cap ? touched_cap * 2 : 48;
++		int *grown = realloc(touched_items, cap * sizeof(int));
++		if (!grown)
++			fz_throw(ctx, FZ_ERROR_SYSTEM, "Cannot record touched spans");
++		touched_items = grown;
++		touched_cap = cap;
++	}
++	touched_items[touched_len++] = kind;
++	touched_items[touched_len++] = a;
++	touched_items[touched_len++] = b;
++}
++
++fz_buffer *
++pdf_redact_touched_take(fz_context *ctx)
++{
++	fz_buffer *buf = fz_new_buffer(ctx, 3 * sizeof(int) * (touched_len / 3 + 1));
++	int i;
++
++	fz_try(ctx)
++		for (i = 0; i < touched_len; i++)
++			fz_append_int32_le(ctx, buf, touched_items[i]);
++	fz_catch(ctx)
++	{
++		fz_drop_buffer(ctx, buf);
++		fz_rethrow(ctx);
++	}
++	free(touched_items);
++	touched_items = NULL;
++	touched_len = touched_cap = 0;
++	span_counter = 0;
++	return buf;
++}
++
++static int
++accessibility_keys(fz_context *ctx, pdf_obj *dict)
++{
++	return (pdf_dict_get(ctx, dict, PDF_NAME(ActualText)) ? 1 : 0) |
++		(pdf_dict_get(ctx, dict, PDF_NAME(Alt)) ? 2 : 0) |
++		(pdf_dict_get(ctx, dict, PDF_NAME(E)) ? 4 : 0) |
++		(pdf_dict_get(ctx, dict, PDF_NAME(T)) ? 8 : 0);
++}
++
++static void
++strip_accessibility_text(fz_context *ctx, pdf_obj *dict)
++{
++	if (!accessibility_keys(ctx, dict))
++		return;
++	pdf_dict_del(ctx, dict, PDF_NAME(ActualText));
++	pdf_dict_del(ctx, dict, PDF_NAME(Alt));
++	pdf_dict_del(ctx, dict, PDF_NAME(E));
++	pdf_dict_del(ctx, dict, PDF_NAME(T));
++}
++
++static pdf_obj *
++structure_parent(fz_context *ctx, pdf_obj *elem)
++{
++	pdf_obj *parent = pdf_dict_get(ctx, elem, PDF_NAME(P));
++	pdf_obj *type = pdf_dict_get(ctx, parent, PDF_NAME(Type));
++	/* Yapı ağacının kökü ve sayfa sözlükleri yapı öğesi değildir. */
++	return type == PDF_NAME(StructTreeRoot) || type == PDF_NAME(Page) || type == PDF_NAME(Pages) ? NULL : parent;
++}
++
++static int
++structure_accessibility(fz_context *ctx, pdf_obj *elem, int strip)
++{
++	int depth = 0, keys = 0;
++	for (; pdf_is_dict(ctx, elem); elem = structure_parent(ctx, elem))
++	{
++		if (++depth > 64)
++			fz_throw(ctx, FZ_ERROR_LIMIT, "Structure nesting limit reached");
++		keys |= accessibility_keys(ctx, elem);
++		if (strip)
++			strip_accessibility_text(ctx, elem);
++	}
++	return keys;
++}
++
++static pdf_obj *
++single_structure_parent(fz_context *ctx, pdf_obj *tree, pdf_obj *owner)
++{
++	pdf_obj *key = pdf_dict_get(ctx, owner, PDF_NAME(StructParent));
++	return tree && pdf_is_int(ctx, key) ? pdf_lookup_number(ctx, tree, pdf_to_int(ctx, key)) : NULL;
++}
++
++static void
++retarget_form_structure(fz_context *ctx, pdf_obj *elem, pdf_obj *old_form, pdf_obj *new_form)
++{
++	pdf_obj *kids = pdf_dict_get(ctx, elem, PDF_NAME(K));
++	int i, array = pdf_is_array(ctx, kids);
++	int n = array ? pdf_array_len(ctx, kids) : 1;
++
++	/* OBJR üzerinden eski Form akışı dosyada kalmasın. */
++	for (i = 0; i < n; ++i)
++	{
++		pdf_obj *kid = array ? pdf_array_get(ctx, kids, i) : kids;
++		if (!strcmp(pdf_to_name(ctx, pdf_dict_get(ctx, kid, PDF_NAME(Type))), "OBJR") &&
++			pdf_objcmp(ctx, pdf_dict_gets(ctx, kid, "Obj"), old_form) == 0)
++			pdf_dict_puts(ctx, kid, "Obj", new_form);
++	}
++}
++
++static void
++emit_tag_properties(fz_context *ctx, pdf_sanitize_processor *p, tag_record *tag)
++{
++	char name[32];
++	pdf_obj *ref;
++
++	if (!tag->own_properties)
++	{
++		copy_resource(ctx, p, PDF_NAME(Properties), pdf_to_name(ctx, tag->raw));
++		return;
++	}
++
++	/* Sonraki bir harf silinse bile yayındaki sözlük değişebilmeli. */
++	do
++	{
++		tag->span_id = ++span_counter;
++		fz_snprintf(name, sizeof name, "YadatasSpan%u", tag->span_id);
++	}
++	while (pdf_lookup_resource(ctx, p->super.rstack, PDF_NAME(Properties), name));
++	if (tag->span_touched)
++		note_touched(ctx, 0, tag->span_id, 0);
++
++	ref = pdf_new_name(ctx, name);
++	pdf_drop_obj(ctx, tag->raw);
++	tag->raw = ref;
++	add_resource(ctx, p, PDF_NAME(Properties), name, tag->cooked);
++}
++
+ static void flush_tags(fz_context *ctx, pdf_sanitize_processor *p, tag_record **tags)
+ {
+ 	tag_record *tag = *tags;
+@@ -236,7 +377,10 @@ static void flush_tags(fz_context *ctx, pdf_sanitize_processor *p, tag_record **
+ 	if (tag->bdc)
+ 	{
+ 		if (p->super.chain->op_BDC)
++		{
++			emit_tag_properties(ctx, p, tag);
+ 			p->super.chain->op_BDC(ctx, p->super.chain, tag->tag, tag->raw, tag->cooked);
++		}
+ 	}
+ 	else if (p->super.chain->op_BMC)
+ 		p->super.chain->op_BMC(ctx, p->super.chain, tag->tag);
+@@ -603,7 +747,7 @@ done_SC:
+ }
+ 
+ static int
+-filter_show_char(fz_context *ctx, pdf_sanitize_processor *p, int cid, int *unicode)
++filter_show_char(fz_context *ctx, pdf_sanitize_processor *p, int cid)
+ {
+ 	filter_gstate *gstate = p->gstate;
+ 	pdf_font_desc *fontdesc = gstate->pending.text.font;
+@@ -628,7 +772,6 @@ filter_show_char(fz_context *ctx, pdf_sanitize_processor *p, int cid, int *unico
+ 		ucsbuf[0] = FZ_REPLACEMENT_CHARACTER;
+ 		ucslen = 1;
+ 	}
+-	*unicode = ucsbuf[0];
+ 
+ 	if (p->options->text_filter || p->options->culler)
+ 	{
+@@ -682,137 +825,31 @@ filter_show_space(fz_context *ctx, pdf_sanitize_processor *p, float tadj)
+ }
+ 
+ static void
+-walk_string(fz_context *ctx, int uni, int remove, editable_str *str)
++strip_tag_list(fz_context *ctx, pdf_sanitize_processor *p, tag_record *tr)
+ {
+-	int rune;
+-
+-	if (str->utf8 == NULL || str->pos == -1)
+-		return;
+-
+-	do
++	for (; tr; tr = tr->prev)
+ 	{
+-		char *s = &str->utf8[str->pos];
+-		size_t len;
+-		int n = fz_chartorune(&rune, s);
+-		if (rune == uni)
+-		{
+-			/* Match. Skip over that one. */
+-		}
+-		else if (uni == 32)
+-		{
+-			/* We don't care if we're given whitespace
+-			 * and it doesn't match the string. Don't
+-			 * skip forward. Nothing to remove. */
+-			break;
+-		}
+-		else if (rune == 32)
+-		{
+-			/* The string has a whitespace, and we
+-			 * don't match it; that's forgivable as
+-			 * PDF often misses out spaces. Remove this
+-			 * if we are removing stuff. */
+-		}
+-		else
+-		{
+-			/* Mismatch. No point in tracking through any more. */
+-			str->pos = -1;
+-			break;
+-		}
+-		if (remove)
++		if (tr->mcid_obj)
+ 		{
+-			len = strlen(s+n);
+-			memmove(s, s+n, len+1);
+-			str->edited = 1;
++			strip_accessibility_text(ctx, tr->mcid_obj);
++			structure_accessibility(ctx, structure_parent(ctx, tr->mcid_obj), 1);
++			if (!tr->struct_noted)
++			{
++				tr->struct_noted = 1;
++				note_touched(ctx, 1, p->structparents, tr->mcid_num);
++			}
+ 		}
+-		else
++		if (tr->own_properties)
+ 		{
+-			str->pos += n;
++			strip_accessibility_text(ctx, tr->cooked);
++			if (!tr->span_touched)
++			{
++				tr->span_touched = 1;
++				if (tr->span_id)
++					note_touched(ctx, 0, tr->span_id, 0);
++			}
+ 		}
+ 	}
+-	while (rune != uni);
+-}
+-
+-/* For a given character we've processed (removed or not)
+- * consider it in the tag_record. Try and step over it in
+- * the Alt or ActualText strings, removing if possible.
+- * If we can't marry up the Alt/ActualText strings with
+- * what we're meeting, just take the easy route and delete
+- * the whole lot. */
+-static void
+-mcid_char_imp(fz_context *ctx, pdf_sanitize_processor *p, tag_record *tr, int uni, int remove)
+-{
+-	if (tr->mcid_obj == NULL)
+-		/* No object, or already deleted */
+-		return;
+-
+-	if (remove)
+-	{
+-		/* Remove the expanded abbreviation, if there is one. */
+-		pdf_dict_del(ctx, tr->mcid_obj, PDF_NAME(E));
+-		/* Remove the structure title, if there is one. */
+-		pdf_dict_del(ctx, tr->mcid_obj, PDF_NAME(T));
+-	}
+-
+-	/* Edit the Alt string */
+-	walk_string(ctx, uni, remove, &tr->alt);
+-
+-	/* Edit the ActualText string */
+-	walk_string(ctx, uni, remove, &tr->actualtext);
+-
+-	/* If we're removing a character, and either of the strings
+-	 * haven't matched up to what we were expecting, then just
+-	 * delete the whole string. */
+-	if (remove)
+-		remove = (tr->alt.pos == -1 || tr->actualtext.pos == -1);
+-	else if (tr->alt.pos >= 0 || tr->actualtext.pos >= 0)
+-	{
+-		/* The strings are making sense so far */
+-		remove = 0;
+-	}
+-
+-	if (remove)
+-	{
+-		/* Anything else we have to err on the side of caution and
+-		 * delete everything that might leak info. */
+-		if (tr->actualtext.pos == -1)
+-			pdf_dict_del(ctx, tr->mcid_obj, PDF_NAME(ActualText));
+-		if (tr->alt.pos == -1)
+-			pdf_dict_del(ctx, tr->mcid_obj, PDF_NAME(Alt));
+-		pdf_drop_obj(ctx, tr->mcid_obj);
+-		tr->mcid_obj = NULL;
+-		fz_free(ctx, tr->alt.utf8);
+-		tr->alt.utf8 = NULL;
+-		fz_free(ctx, tr->actualtext.utf8);
+-		tr->actualtext.utf8 = NULL;
+-	}
+-}
+-
+-/* For every character that is processed, consider that character in
+- * every pending/current MCID. */
+-static void
+-mcid_char(fz_context *ctx, pdf_sanitize_processor *p, int uni, int remove)
+-{
+-	tag_record *tr  = p->pending_tags;
+-
+-	for (tr = p->pending_tags; tr != NULL; tr = tr->prev)
+-		mcid_char_imp(ctx, p, tr, uni, remove);
+-	for (tr = p->current_tags; tr != NULL; tr = tr->prev)
+-		mcid_char_imp(ctx, p, tr, uni, remove);
+-}
+-
+-static void
+-update_mcid(fz_context *ctx, pdf_sanitize_processor *p)
+-{
+-	tag_record *tag = p->current_tags;
+-
+-	if (tag == NULL)
+-		return;
+-	if (tag->mcid_obj == NULL)
+-		return;
+-	if (tag->alt.edited)
+-		pdf_dict_put_text_string(ctx, tag->mcid_obj, PDF_NAME(Alt), tag->alt.utf8 ? tag->alt.utf8 : "");
+-	if (tag->actualtext.edited)
+-		pdf_dict_put_text_string(ctx, tag->mcid_obj, PDF_NAME(Alt), tag->actualtext.utf8 ? tag->actualtext.utf8 : "");
+ }
+ 
+ /* Process a string (from buf, of length len), from position *pos onwards.
+@@ -837,19 +874,17 @@ filter_string_to_segment(fz_context *ctx, pdf_sanitize_processor *p, unsigned ch
+ 
+ 	while (buf < end)
+ 	{
+-		int uni;
+ 		*inc = pdf_decode_cmap(fontdesc->encoding, buf, end, &cpt);
+ 		buf += *inc;
+ 
+ 		cid = pdf_lookup_cmap(fontdesc->encoding, cpt);
+ 		if (cid < 0)
+ 		{
+-			uni = FZ_REPLACEMENT_CHARACTER;
+ 			fz_warn(ctx, "cannot encode character");
+ 			remove = 0;
+ 		}
+ 		else
+-			remove = filter_show_char(ctx, p, cid, &uni);
++			remove = filter_show_char(ctx, p, cid);
+ 
+ 		/* FIXME: Should check for marking/non-marking! For
+ 		 * now assume space is the only non-marking. */
+@@ -864,11 +899,11 @@ filter_string_to_segment(fz_context *ctx, pdf_sanitize_processor *p, unsigned ch
+ 		if (cpt == 32 && *inc == 1)
+ 			filter_show_space(ctx, p, gstate->pending.text.word_space);
+ 
+-		/* For every character we process (whether we remove it
+-		 * or not), we consider any MCIDs that are in effect. */
+-		mcid_char(ctx, p, uni, remove);
+ 		if (remove)
+ 		{
++			p->options->removed_characters++;
++			strip_tag_list(ctx, p, p->pending_tags);
++			strip_tag_list(ctx, p, p->current_tags);
+ 			*removed_space = (cpt == 32 && *inc == 1);
+ 			return;
+ 		}
+@@ -2584,11 +2619,25 @@ pdf_filter_Do_form(fz_context *ctx, pdf_processor *proc, const char *name, pdf_o
+ 		/* Copy an instance of the form with a new unique name. */
+ 		pdf_obj *new_xobj;
+ 		char buf[40];
++		unsigned int removed = p->options->removed_characters;
+ 		create_resource_name(ctx, p, PDF_NAME(XObject), "Fm", buf, sizeof buf);
+ 		transform = fz_concat(p->gstate->sent.ctm, p->transform);
+ 		new_xobj = pdf_filter_xobject_instance(ctx, xobj, p->new_rstack->resources, transform, p->global_options, NULL);
+ 		fz_try(ctx)
+ 		{
++			pdf_obj *elem = NULL;
++			if (p->options->text_filter && !p->global_options->no_update &&
++				pdf_dict_get(ctx, xobj, PDF_NAME(StructParent)))
++			{
++				pdf_obj *tree = pdf_dict_getp(ctx, pdf_trailer(ctx, p->doc), "Root/StructTreeRoot/ParentTree");
++				elem = single_structure_parent(ctx, tree, xobj);
++				retarget_form_structure(ctx, elem, xobj, new_xobj);
++			}
++			if (removed != p->options->removed_characters)
++			{
++				strip_tag_list(ctx, p, p->current_tags);
++				structure_accessibility(ctx, elem, 1);
++			}
+ 			add_resource(ctx, p, PDF_NAME(XObject), buf, new_xobj);
+ 			if (p->super.chain->op_Do_form)
+ 				p->super.chain->op_Do_form(ctx, p->super.chain, buf, new_xobj);
+@@ -2663,14 +2712,14 @@ pdf_filter_BDC(fz_context *ctx, pdf_processor *proc, const char *tag, pdf_obj *r
+ 	pdf_sanitize_processor *p = (pdf_sanitize_processor*)proc;
+ 	tag_record *bdc = fz_malloc_struct(ctx, tag_record);
+ 	pdf_obj *mcid;
+-	pdf_obj *str;
+ 
+ 	fz_try(ctx)
+ 	{
+ 		bdc->bdc = 1;
+ 		bdc->tag = fz_strdup(ctx, tag);
+ 		bdc->raw = pdf_keep_obj(ctx, raw);
+-		bdc->cooked = pdf_keep_obj(ctx, raw);
++		bdc->own_properties = p->options->text_filter && accessibility_keys(ctx, cooked);
++		bdc->cooked = bdc->own_properties ? pdf_copy_dict(ctx, cooked) : pdf_keep_obj(ctx, cooked);
+ 	}
+ 	fz_catch(ctx)
+ 	{
+@@ -2688,13 +2737,9 @@ pdf_filter_BDC(fz_context *ctx, pdf_processor *proc, const char *tag, pdf_obj *r
+ 	if (!pdf_is_number(ctx, mcid))
+ 		return;
+ 	bdc->mcid_num = pdf_to_int(ctx, mcid);
+-	bdc->mcid_obj = pdf_keep_obj(ctx, pdf_lookup_mcid_in_mcids(ctx, bdc->mcid_num, p->structarray));
+-	str = pdf_dict_get(ctx, bdc->mcid_obj, PDF_NAME(Alt));
+-	if (str)
+-		bdc->alt.utf8 = pdf_new_utf8_from_pdf_string_obj(ctx, str);
+-	str = pdf_dict_get(ctx, bdc->mcid_obj, PDF_NAME(ActualText));
+-	if (str)
+-		bdc->actualtext.utf8 = pdf_new_utf8_from_pdf_string_obj(ctx, str);
++	bdc->mcid_obj = pdf_keep_obj(ctx, pdf_lookup_mcid_in_mcids(ctx, pdf_to_int(ctx, mcid), p->structarray));
++	if (!bdc->mcid_obj)
++		bdc->mcid_obj = pdf_keep_obj(ctx, pdf_array_get(ctx, p->structarray, pdf_to_int(ctx, mcid)));
+ }
+ 
+ /* Bin the topmost (most recent) tag from a tag list. */
+@@ -2712,8 +2757,6 @@ pop_tag(fz_context *ctx, pdf_sanitize_processor *p, tag_record **tags)
+ 		pdf_drop_obj(ctx, tag->raw);
+ 		pdf_drop_obj(ctx, tag->cooked);
+ 	}
+-	fz_free(ctx, tag->alt.utf8);
+-	fz_free(ctx, tag->actualtext.utf8);
+ 	pdf_drop_obj(ctx, tag->mcid_obj);
+ 	fz_free(ctx, tag);
+ }
+@@ -2729,8 +2772,6 @@ pdf_filter_EMC(fz_context *ctx, pdf_processor *proc)
+ 		pop_tag(ctx, p, &p->pending_tags);
+ 	else if (p->current_tags)
+ 	{
+-		update_mcid(ctx, p);
+-		copy_resource(ctx, p, PDF_NAME(Properties), pdf_to_name(ctx, p->current_tags->raw));
+ 		pop_tag(ctx, p, &p->current_tags);
+ 		if (p->super.chain->op_EMC)
+ 			p->super.chain->op_EMC(ctx, p->super.chain);
+@@ -3034,3 +3075,165 @@ pdf_new_sanitize_filter(
+ 
+ 	return (pdf_processor*)proc;
+ }
++
++typedef struct
++{
++	pdf_processor super;
++	pdf_document *doc;
++	pdf_obj *parent_tree;
++	fz_buffer *marks;
++	fz_cookie cookie;
++	int structure;
++	int depth;
++	const int *items;
++	int n_items;
++	int violated;
++} accessibility_processor;
++
++static void
++record_accessibility_structure(fz_context *ctx, accessibility_processor *p, pdf_obj *owner)
++{
++	pdf_obj *key = pdf_dict_get(ctx, owner, PDF_NAME(StructParents));
++	pdf_obj *parents;
++	int i, n;
++
++	if (!p->parent_tree)
++		return;
++	if (pdf_is_int(ctx, key))
++	{
++		parents = pdf_lookup_number(ctx, p->parent_tree, pdf_to_int(ctx, key));
++		n = pdf_array_len(ctx, parents);
++		for (i = 0; i < n; i++)
++			fz_append_byte(ctx, p->marks, structure_accessibility(ctx, pdf_array_get(ctx, parents, i), 0));
++	}
++	parents = single_structure_parent(ctx, p->parent_tree, owner);
++	if (parents)
++		fz_append_byte(ctx, p->marks, structure_accessibility(ctx, parents, 0));
++}
++
++static const char *
++tag_name_of(fz_context *ctx, pdf_obj *raw)
++{
++	return pdf_to_name(ctx, raw);
++}
++
++static void
++record_accessibility_bdc(fz_context *ctx, pdf_processor *proc, const char *tag, pdf_obj *raw, pdf_obj *cooked)
++{
++	accessibility_processor *p = (accessibility_processor *)proc;
++	/* Çözülemeyen ad (silinen sayfada da çözülmez) 0 sayılır; iki taraf aynı sayıyı verir. */
++	fz_append_byte(ctx, p->marks, accessibility_keys(ctx, cooked));
++	if (p->items && pdf_is_name(ctx, raw) && accessibility_keys(ctx, cooked) && !strncmp(tag_name_of(ctx, raw), "YadatasSpan", 11))
++	{
++		int id = atoi(tag_name_of(ctx, raw) + 11), i;
++		for (i = 0; i + 2 < p->n_items; i += 3)
++			if (p->items[i] == 0 && p->items[i + 1] == id)
++				p->violated = 1;
++	}
++}
++
++/* Sayfa düzeyinde dokunulmuş yapı öğeleri (tür 1: b = MCID) yeniden açılan dosyada anahtarsız olmalı. */
++static void
++note_page_struct_violations(fz_context *ctx, accessibility_processor *p, pdf_obj *page)
++{
++	pdf_obj *key = pdf_dict_get(ctx, page, PDF_NAME(StructParents));
++	pdf_obj *parents;
++	int i;
++
++	if (!p->items || !p->parent_tree || !pdf_is_int(ctx, key))
++		return;
++	parents = pdf_lookup_number(ctx, p->parent_tree, pdf_to_int(ctx, key));
++	for (i = 0; i + 2 < p->n_items; i += 3)
++	{
++		pdf_obj *elem;
++		if (p->items[i] != 1)
++			continue;
++		elem = pdf_lookup_mcid_in_mcids(ctx, p->items[i + 2], parents);
++		if (!elem)
++			elem = pdf_array_get(ctx, parents, p->items[i + 2]);
++		if (structure_accessibility(ctx, elem, 0))
++			p->violated = 1;
++	}
++}
++
++static void
++record_accessibility_form(fz_context *ctx, pdf_processor *proc, const char *name, pdf_obj *form)
++{
++	accessibility_processor *p = (accessibility_processor *)proc;
++	pdf_obj *res = pdf_dict_get(ctx, form, PDF_NAME(Resources));
++
++	if (p->depth == 64)
++		fz_throw(ctx, FZ_ERROR_LIMIT, "Form nesting limit reached");
++	p->depth++;
++	fz_try(ctx)
++	{
++		if (p->structure)
++			record_accessibility_structure(ctx, p, form);
++		pdf_process_contents(ctx, proc, p->doc, res, form, &p->cookie, NULL);
++	}
++	fz_always(ctx)
++		p->depth--;
++	fz_catch(ctx)
++		fz_rethrow(ctx);
++}
++
++static fz_buffer *
++accessibility_run(fz_context *ctx, pdf_document *doc, int page_index, int structure, const int *items, int n_items, int *violated)
++{
++	pdf_obj *page = pdf_lookup_page_obj(ctx, doc, page_index);
++	accessibility_processor *p = pdf_new_processor(ctx, sizeof *p);
++	fz_buffer *keys = NULL;
++	fz_var(keys);
++
++	fz_try(ctx)
++	{
++		keys = fz_new_buffer(ctx, 32);
++		p->doc = doc;
++		p->marks = keys;
++		p->structure = structure;
++		p->items = items;
++		p->n_items = n_items;
++		p->super.op_Do_form = record_accessibility_form;
++		if (structure)
++		{
++			p->parent_tree = pdf_dict_getp(ctx, pdf_trailer(ctx, doc), "Root/StructTreeRoot/ParentTree");
++			record_accessibility_structure(ctx, p, page);
++			note_page_struct_violations(ctx, p, page);
++		}
++		else
++			p->super.op_BDC = record_accessibility_bdc;
++		pdf_process_contents(ctx, &p->super, doc, pdf_dict_get_inheritable(ctx, page, PDF_NAME(Resources)),
++			pdf_dict_get(ctx, page, PDF_NAME(Contents)), &p->cookie, NULL);
++		/* Söz dizimi hataları sayılmaz (eksik kaynaklar iki tarafta da aynıdır); yalnız eksik tarama hata sayılır. */
++		if (p->cookie.incomplete)
++			fz_throw(ctx, FZ_ERROR_FORMAT, "Cannot inspect marked content");
++		pdf_close_processor(ctx, &p->super);
++		if (violated)
++			*violated |= p->violated;
++	}
++	fz_always(ctx)
++		pdf_drop_processor(ctx, &p->super);
++	fz_catch(ctx)
++	{
++		fz_drop_buffer(ctx, keys);
++		fz_rethrow(ctx);
++	}
++	return keys;
++}
++
++fz_buffer *
++pdf_page_accessibility_keys(fz_context *ctx, pdf_document *doc, int page_index, int structure)
++{
++	return accessibility_run(ctx, doc, page_index, structure, NULL, 0, NULL);
++}
++
++/* 1: dokunulmuş bir parçada ActualText/Alt/E/T kalmış (n: üçlü sayısı). */
++int
++pdf_page_touched_keys(fz_context *ctx, pdf_document *doc, int page_index, const int *items, int n)
++{
++	int violated = 0, structure;
++
++	for (structure = 0; structure < 2; structure++)
++		fz_drop_buffer(ctx, accessibility_run(ctx, doc, page_index, structure, items, n * 3, &violated));
++	return violated;
++}
+diff --git a/mupdf/source/pdf/pdf-op-run.c b/mupdf/source/pdf/pdf-op-run.c
+index d2893b1..fc70e18 100644
+--- a/mupdf/source/pdf/pdf-op-run.c
++++ b/mupdf/source/pdf/pdf-op-run.c
+@@ -166,6 +166,112 @@ struct pdf_run_processor
+ 	int process_structure;
+ };
+ 
++typedef struct
++{
++	fz_device super;
++	fz_rect area;
++	const fz_rect *areas;
++	int n;
++	int depth;
++	int hit;
++} unreachable_text_device;
++
++static void
++close_unreachable_text_device(fz_context *ctx, fz_device *dev)
++{
++	if (((unreachable_text_device *)dev)->depth != 0)
++		fz_throw(ctx, FZ_ERROR_FORMAT, "Unbalanced unreachable text probe");
++}
++
++static unreachable_text_device *
++unreachable_probe(fz_device *dev)
++{
++	return dev->close_device == close_unreachable_text_device ? (unreachable_text_device *)dev : NULL;
++}
++
++static int
++text_stream_token(const unsigned char *s, size_t len)
++{
++	static const char *const ops[] = { "BT", "Tj", "TJ", "'", "\"", "Do", "scn", "SCN", "gs" };
++	size_t i = 0, j;
++	int k;
++
++	while (i < len)
++	{
++		while (i < len && (isspace(s[i]) || strchr("()<>[]{}/%", s[i])))
++			i++;
++		j = i;
++		while (j < len && !isspace(s[j]) && !strchr("()<>[]{}/%", s[j]))
++			j++;
++		for (k = 0; k < (int)nelem(ops); k++)
++			if (j - i == strlen(ops[k]) && !memcmp(s + i, ops[k], j - i))
++				return 1;
++		i = j;
++	}
++	return 0;
++}
++
++/* Metin işleci (ya da metin getirebilecek Do/scn/gs) olmayan desen döşemeleri taranmaz. */
++static int
++pattern_may_show_text(fz_context *ctx, pdf_pattern *pat)
++{
++	fz_buffer *buf = NULL;
++	unsigned char *data;
++	size_t len;
++	int found = 1;
++
++	fz_var(buf);
++	fz_try(ctx)
++	{
++		buf = pdf_load_stream(ctx, pat->contents);
++		len = fz_buffer_storage(ctx, buf, &data);
++		found = text_stream_token(data, len);
++	}
++	fz_always(ctx)
++		fz_drop_buffer(ctx, buf);
++	fz_catch(ctx)
++		found = 1;
++	return found;
++}
++
++/* Döner: alana değen ilk harfin alan sırası + 1 (hiçbiri yoksa 0). */
++int
++pdf_unreachable_text_in(fz_context *ctx, pdf_document *doc, int page_index, int n, const fz_rect *areas)
++{
++	pdf_page *page = pdf_load_page(ctx, doc, page_index);
++	unreachable_text_device *dev = NULL;
++	fz_cookie cookie = { 0 };
++	int hit = 0;
++	int i;
++
++	fz_var(dev);
++	fz_try(ctx)
++	{
++		dev = fz_new_derived_device(ctx, unreachable_text_device);
++		dev->super.close_device = close_unreachable_text_device;
++		dev->areas = areas;
++		dev->n = n;
++		dev->area = fz_empty_rect;
++		for (i = 0; i < n; i++)
++			dev->area = fz_union_rect(dev->area, areas[i]);
++		/* Gizli isteğe bağlı içerik daha sonra açılabilir. */
++		pdf_run_page_contents_with_usage(ctx, page, &dev->super, fz_identity, NULL, &cookie);
++		/* Söz dizimi hataları (eksik XObject, ExtGState adı) 2C'de de tolere ediliyordu; yalnız eksik tarama hata sayılır. */
++		if (cookie.incomplete)
++			fz_throw(ctx, FZ_ERROR_FORMAT, "Cannot inspect page content");
++		fz_close_device(ctx, &dev->super);
++		hit = dev->hit;
++	}
++	fz_always(ctx)
++	{
++		fz_drop_device(ctx, dev ? &dev->super : NULL);
++		fz_drop_page(ctx, (fz_page *)page);
++	}
++	fz_catch(ctx)
++		fz_rethrow(ctx);
++	return hit;
++}
++
+ /* Forward definition */
+ static void
+ pop_any_pending_mcid_changes(fz_context *ctx, pdf_run_processor *pr);
+@@ -333,7 +439,19 @@ begin_softmask(fz_context *ctx, pdf_run_processor *pr, softmask_save *save, fz_r
+ 
+ 		fz_begin_mask(ctx, pr->dev, mask_bbox, gstate->luminosity, mask_colorspace, gstate->softmask_bc, gstate->fill.color_params);
+ 		gstate->blendmode = 0;
+-		pdf_run_xobject(ctx, pr, softmask, save->page_resources, fz_identity, 1);
++		if (unreachable_probe(pr->dev))
++		{
++			unreachable_text_device *probe = unreachable_probe(pr->dev);
++			probe->depth++;
++			fz_try(ctx)
++				pdf_run_xobject(ctx, pr, softmask, save->page_resources, fz_identity, 1);
++			fz_always(ctx)
++				probe->depth--;
++			fz_catch(ctx)
++				fz_rethrow(ctx);
++		}
++		else
++			pdf_run_xobject(ctx, pr, softmask, save->page_resources, fz_identity, 1);
+ 		gstate = pr->gstate + pr->gtop;
+ 		gstate->blendmode = saved_blendmode;
+ 		fz_end_mask_tr(ctx, pr->dev, tr);
+@@ -625,6 +743,14 @@ pdf_show_pattern(fz_context *ctx, pdf_run_processor *pr, pdf_pattern *pat, int p
+ 	fz_rect local_area;
+ 	int oldbot;
+ 	int id;
++	unreachable_text_device *probe = unreachable_probe(pr->dev);
++
++	if (probe)
++	{
++		area = fz_intersect_rect(area, probe->area);
++		if (probe->hit || fz_is_empty_rect(area))
++			return pr->gstate + pr->gtop;
++	}
+ 
+ 	pdf_gsave(ctx, pr);
+ 	gstate = pr->gstate + pr->gtop;
+@@ -703,7 +829,7 @@ pdf_show_pattern(fz_context *ctx, pdf_run_processor *pr, pdf_pattern *pat, int p
+ 	 * best we've found; only use it as a tile if a whole repeat is
+ 	 * required in at least one direction. Note, that this allows for
+ 	 * 'sections' of 4 tiles to be show, but all non-overlapping. */
+-	if (fx1-fx0 > 1 || fy1-fy0 > 1)
++	if (!probe && (fx1-fx0 > 1 || fy1-fy0 > 1))
+ #else
+ 	if (0)
+ #endif
+@@ -747,9 +873,13 @@ pdf_show_pattern(fz_context *ctx, pdf_run_processor *pr, pdf_pattern *pat, int p
+ 		if (fy1 > fy0 && y1 == y0)
+ 			y1 = y0 + 1;
+ 
+-		for (y = y0; y < y1; y++)
++		/* Öteki boya (renkli desende yalnız boyanan taraf sıfırlanır) hâlâ desense, döşemedeki çizim onunla boyanır: atlanmaz. */
++		if (probe && !pattern_may_show_text(ctx, pat) &&
++			(pr->gstate + pr->gtop)->fill.kind != PDF_MAT_PATTERN && (pr->gstate + pr->gtop)->stroke.kind != PDF_MAT_PATTERN)
++			y1 = y0;
++		for (y = y0; y < y1 && (!probe || !probe->hit); y++)
+ 		{
+-			for (x = x0; x < x1; x++)
++			for (x = x0; x < x1 && (!probe || !probe->hit); x++)
+ 			{
+ 				/* Calls to pdf_process_contents may cause the
+ 				 * gstate array to be realloced to be larger.
+@@ -762,7 +892,18 @@ pdf_show_pattern(fz_context *ctx, pdf_run_processor *pr, pdf_pattern *pat, int p
+ 				pr->gbot = pr->gtop;
+ 
+ 				pdf_gsave(ctx, pr);
+-				pdf_process_contents(ctx, (pdf_processor*)pr, pat->document, pat->resources, pat->contents, NULL, NULL);
++				if (probe)
++				{
++					probe->depth++;
++					fz_try(ctx)
++						pdf_process_contents(ctx, (pdf_processor*)pr, pat->document, pat->resources, pat->contents, NULL, NULL);
++					fz_always(ctx)
++						probe->depth--;
++					fz_catch(ctx)
++						fz_rethrow(ctx);
++				}
++				else
++					pdf_process_contents(ctx, (pdf_processor*)pr, pat->document, pat->resources, pat->contents, NULL, NULL);
+ 				pdf_grestore(ctx, pr);
+ 
+ 				while (pr->gtop > pr->gbot)
+@@ -1232,12 +1373,28 @@ pdf_show_char(fz_context *ctx, pdf_run_processor *pr, int cid, fz_text_language
+ 	int i;
+ 	int render_direct;
+ 	int type3_hitr;
++	unreachable_text_device *probe = unreachable_probe(pr->dev);
+ 
+ 	gid = pdf_tos_make_trm(ctx, &pr->tos, &gstate->text, fontdesc, cid, &trm, &adv);
+ 
+ 	/* If we are uncachable, then render direct. */
+ 	render_direct = !fz_glyph_cacheable(ctx, fontdesc->font, gid);
+ 
++	if (probe && !probe->hit)
++	{
++		if (probe->depth && gid >= 0)
++		{
++			fz_rect bounds = fz_bound_glyph(ctx, fontdesc->font, gid, fz_concat(trm, gstate->ctm));
++			bounds = fz_intersect_rect(bounds, fz_device_current_scissor(ctx, pr->dev));
++			for (i = 0; i < probe->n && !probe->hit; i++)
++				if (!fz_is_empty_rect(fz_intersect_rect(bounds, probe->areas[i])))
++					probe->hit = i + 1;
++		}
++		/* Önbellekteki Type 3 harfin içindeki metin işlemleri görünmez. */
++		if (fontdesc->font->t3procs && gid >= 0 && gid < 256 && fontdesc->font->t3procs[gid])
++			render_direct = 1;
++	}
++
+ 	/* PDF spec: ISO 32000-2 latest version at the time of writing:
+ 	 * Section 9.3.6:
+ 	 * Where text is drawn using a Type 3 font:
+@@ -1262,7 +1419,8 @@ pdf_show_char(fz_context *ctx, pdf_run_processor *pr, int cid, fz_text_language
+ 	if (fontdesc->font->t3procs && pr->tos.text_mode != 3)
+ 		pr->tos.text_mode = 0;
+ 
+-	if (render_direct && pr->tos.text_mode != 3 /* or 7, by type3_hitr */)
++	/* Görünmez Type 3 programı yalnız denetim aygıtında çalıştırılır. */
++	if (render_direct && (pr->tos.text_mode != 3 || (probe && !probe->hit)))
+ 	{
+ 		/* Render the glyph stream direct here (only happens for
+ 		 * type3 glyphs that seem to inherit current graphics
+@@ -1281,7 +1439,21 @@ pdf_show_char(fz_context *ctx, pdf_run_processor *pr, int cid, fz_text_language
+ 			stroke_gstate = pr->gstate + gstate->stroke.gstate_num;
+ 		pdf_drop_font(ctx, gstate->text.font);
+ 		gstate->text.font = NULL; /* don't inherit the current font... */
+-		fz_render_t3_glyph_direct(ctx, pr->dev, fontdesc->font, gid, composed, gstate, pr->default_cs, fill_gstate, stroke_gstate);
++		if (probe)
++		{
++			if (!probe->hit)
++			{
++				probe->depth++;
++				fz_try(ctx)
++					fz_render_t3_glyph_direct(ctx, pr->dev, fontdesc->font, gid, composed, gstate, pr->default_cs, fill_gstate, stroke_gstate);
++				fz_always(ctx)
++					probe->depth--;
++				fz_catch(ctx)
++					fz_rethrow(ctx);
++			}
++		}
++		else
++			fz_render_t3_glyph_direct(ctx, pr->dev, fontdesc->font, gid, composed, gstate, pr->default_cs, fill_gstate, stroke_gstate);
+ 		pr->dev->flags = old_flags;
+ 		pdf_grestore(ctx, pr);
+ 		/* Render text invisibly so that it can still be extracted. */
+diff --git a/wrapper/pdf_document.c b/wrapper/pdf_document.c
+index 36c2f8a..79f8c44 100644
+--- a/wrapper/pdf_document.c
++++ b/wrapper/pdf_document.c
+@@ -333,3 +333,31 @@ void mupdf_pdf_subset_fonts(fz_context *ctx, pdf_document *pdf, int len, const i
+ {
+     TRY_CATCH_VOID(pdf_subset_fonts_only(ctx, pdf, len, pages, allow_len, allow));
+ }
++
++int pdf_unreachable_text_in(fz_context *ctx, pdf_document *doc, int page, int n, const fz_rect *areas);
++
++int mupdf_pdf_unreachable_text_in(fz_context *ctx, pdf_document *doc, int page, int n, const fz_rect *areas, mupdf_error_t **errptr)
++{
++    TRY_CATCH(int, 0, pdf_unreachable_text_in(ctx, doc, page, n, areas));
++}
++
++fz_buffer *pdf_redact_touched_take(fz_context *ctx);
++
++fz_buffer *mupdf_pdf_redact_touched_take(fz_context *ctx, mupdf_error_t **errptr)
++{
++    TRY_CATCH(fz_buffer*, NULL, pdf_redact_touched_take(ctx));
++}
++
++int pdf_page_touched_keys(fz_context *ctx, pdf_document *doc, int page, const int *items, int n);
++
++int mupdf_pdf_page_touched_keys(fz_context *ctx, pdf_document *doc, int page, const int *items, int n, mupdf_error_t **errptr)
++{
++    TRY_CATCH(int, 0, pdf_page_touched_keys(ctx, doc, page, items, n));
++}
++
++fz_buffer *pdf_page_accessibility_keys(fz_context *ctx, pdf_document *doc, int page, int structure);
++
++fz_buffer *mupdf_pdf_page_accessibility_keys(fz_context *ctx, pdf_document *doc, int page, int structure, mupdf_error_t **errptr)
++{
++    TRY_CATCH(fz_buffer*, NULL, pdf_page_accessibility_keys(ctx, doc, page, structure));
++}

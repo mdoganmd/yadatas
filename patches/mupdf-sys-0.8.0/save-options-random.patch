@@ -1,0 +1,34 @@
+--- a/wrapper/pdf_document.c
++++ b/wrapper/pdf_document.c
+@@ -92,6 +92,21 @@
+         mupdf_save_error(ctx, errptr);
+     }
+     return buf;
++}
++
++void mupdf_os_random_32(fz_context *ctx, unsigned char *out, mupdf_error_t **errptr)
++{
++    fz_try(ctx)
++    {
++#ifdef _WIN32
++        fz_memrnd(ctx, out, 32);
++#else
++        (void)out;
++        fz_throw(ctx, FZ_ERROR_UNSUPPORTED, "OS random generation is unavailable");
++#endif
++    }
++    fz_catch(ctx)
++        mupdf_save_error(ctx, errptr);
+ }
+ 
+ void mupdf_pdf_rewrite_images(fz_context *ctx, pdf_document *pdf, int above_dpi, int target_dpi, int quality, mupdf_error_t **errptr)
+--- a/wrapper/wrapper.h
++++ b/wrapper/wrapper.h
+@@ -3,6 +3,7 @@
+ #include "mupdf/pdf.h"
+ struct mupdf_error;
+ 
++void mupdf_os_random_32(fz_context *ctx, unsigned char *out, struct mupdf_error **errptr);
+ void mupdf_pdf_rewrite_images(fz_context *ctx, pdf_document *pdf, int above_dpi, int target_dpi, int quality, struct mupdf_error **errptr);
+ fz_buffer *mupdf_new_buffer_from_pixmap_as_jpeg(fz_context *ctx, fz_pixmap *pix, int quality, struct mupdf_error **errptr);
+ int mupdf_load_tiff_subimage_count(fz_context *ctx, const unsigned char *bytes, size_t len, struct mupdf_error **errptr);

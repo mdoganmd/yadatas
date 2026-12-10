@@ -1,0 +1,5 @@
+*.pdf binary
+*.patch text eol=lf
+
+# 5B Markdown fikstürleri: bayt bayt korunur (CRLF, BOM, Windows-1254)
+tests/fixtures/md5b/** -text

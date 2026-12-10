@@ -1,0 +1,25 @@
+diff --git a/build.rs b/build.rs
+index 0d33fac..2058e79 100644
+--- a/build.rs
++++ b/build.rs
+@@ -37,6 +37,7 @@ fn run() -> Result<()> {
+     println!("cargo:rerun-if-changed=wrapper/text.c");
+     println!("cargo:rerun-if-changed=wrapper/archive.c");
+     println!("cargo:rerun-if-changed=wrapper/story.c");
++    println!("cargo:rerun-if-changed=wrapper/ccitt.c");
+     println!("cargo:rerun-if-changed=mupdf/source/html/html-layout.c");
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-font-add.c");
+     println!("cargo:rerun-if-changed=mupdf/source/html/css-apply.c");
+diff --git a/wrapper/ccitt.c b/wrapper/ccitt.c
+new file mode 100644
+index 0000000..e00d4da
+--- /dev/null
++++ b/wrapper/ccitt.c
+@@ -0,0 +1,7 @@
++#include "internal.h"
++
++/* CCITT G4 (K=-1) kodlayici: 1 bit/piksel veriyi sikistirir. Cagri fz_try icindedir; longjmp Rust'a sizmaz. */
++fz_buffer *mupdf_compress_ccitt_fax_g4(fz_context *ctx, const unsigned char *data, int columns, int rows, size_t stride, mupdf_error_t **errptr)
++{
++    TRY_CATCH(fz_buffer*, NULL, fz_compress_ccitt_fax_g4(ctx, data, columns, rows, (ptrdiff_t)stride));
++}

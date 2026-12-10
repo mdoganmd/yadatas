@@ -1,0 +1,174 @@
+diff --git a/mupdf/source/fitz/output-docx.c b/mupdf/source/fitz/output-docx.c
+index 882bd91..ac0d3ca 100644
+--- a/mupdf/source/fitz/output-docx.c
++++ b/mupdf/source/fitz/output-docx.c
+@@ -190,25 +190,30 @@ static fz_buffer *image_as_png_with_mask(fz_context *ctx, fz_image *img)
+ 	fz_try(ctx)
+ 	{
+ 		pix = fz_get_pixmap_from_image(ctx, img, NULL, NULL, NULL, NULL);
+-		if (pix->alpha)
+-			buf = fz_new_buffer_from_pixmap_as_png(ctx, pix, fz_default_color_params);
+-		else
++		/* /Matte'li maskede pix->alpha dolu ama hep opaktir; maske her durumda birlestirilir. */
+ 		{
+ 			mask = fz_get_pixmap_from_image(ctx, img->mask, NULL, NULL, NULL, NULL);
+ 			if (mask->w != pix->w || mask->h != pix->h)
+ 			{
+ 				tmp = fz_scale_pixmap(ctx, mask, 0, 0, (float) pix->w, (float) pix->h, NULL);
++				if (!tmp)
++					fz_throw(ctx, FZ_ERROR_LIMIT, "cannot scale image mask");
++				if (tmp->w != pix->w || tmp->h != pix->h)
++				{
++					fz_drop_pixmap(ctx, tmp);
++					fz_throw(ctx, FZ_ERROR_LIMIT, "image mask size mismatch");
++				}
+ 				fz_drop_pixmap(ctx, mask);
+ 				mask = tmp;
+ 			}
+-			rgb = fz_convert_pixmap(ctx, pix, fz_device_rgb(ctx), NULL, NULL, fz_default_color_params, 0);
++			rgb = fz_convert_pixmap(ctx, pix, fz_device_rgb(ctx), NULL, NULL, fz_default_color_params, pix->alpha);
+ 			rgba = fz_new_pixmap(ctx, fz_device_rgb(ctx), pix->w, pix->h, NULL, 1);
+ 			for (y = 0; y < pix->h; y++)
+ 			{
+ 				const unsigned char *c = rgb->samples + (size_t) y * rgb->stride;
+ 				const unsigned char *m = mask->samples + (size_t) y * mask->stride;
+ 				unsigned char *d = rgba->samples + (size_t) y * rgba->stride;
+-				for (x = 0; x < pix->w; x++, c += 3, m += mask->n, d += 4)
++				for (x = 0; x < pix->w; x++, c += rgb->n, m += mask->n, d += 4)
+ 				{
+ 					/* Piksel haritasi onceden carpilmis alfa ister; PNG yazici carpimi geri alir. */
+ 					d[0] = fz_mul255(c[0], *m);
+@@ -232,6 +237,65 @@ static fz_buffer *image_as_png_with_mask(fz_context *ctx, fz_image *img)
+ 	return buf;
+ }
+ 
++/*
++ * PDF App: dondurulmus/aynalanmis/egik resim, gorunen kutusunda (bbox) cizim aygitiyla piksellere
++ * islenir (maske de uygulanir); Word'e dondurulmus degil, gorunen haliyle PNG gider. Cozunurluk
++ * kaynak piksel sayisini izler (1x-8x nokta).
++ */
++static fz_buffer *image_as_png_transformed(fz_context *ctx, fz_image *img, fz_matrix ctm, fz_rect box)
++{
++	fz_pixmap *pix = NULL;
++	fz_device *dev = NULL;
++	fz_buffer *buf = NULL;
++	float bw = box.x1 - box.x0, bh = box.y1 - box.y0;
++	float scale, big;
++	int pw, ph;
++
++	if (!isfinite(bw) || !isfinite(bh) || !(bw > 0) || !(bh > 0))
++		fz_throw(ctx, FZ_ERROR_ARGUMENT, "bad image box");
++	scale = sqrtf((float) img->w * (float) img->h / (bw * bh));
++	if (!isfinite(scale) || scale < 1)
++		scale = 1;
++	if (scale > 8)
++		scale = 8;
++	/* Cok buyuk kutu atilmaz; 8192 px sinirina oranla kisilir. */
++	big = bw > bh ? bw : bh;
++	if (big * scale > 8192)
++		scale = 8192 / big;
++	pw = (int) ceilf(bw * scale);
++	ph = (int) ceilf(bh * scale);
++	if (pw < 1) pw = 1;
++	if (ph < 1) ph = 1;
++	if (pw > 8192) pw = 8192;
++	if (ph > 8192) ph = 8192;
++	fz_var(pix);
++	fz_var(dev);
++	fz_try(ctx)
++	{
++		pix = fz_new_pixmap(ctx, fz_device_rgb(ctx), pw, ph, NULL, 1);
++		fz_clear_pixmap(ctx, pix);
++		dev = fz_new_draw_device(ctx, fz_identity, pix);
++		ctm = fz_concat(ctm, fz_translate(-box.x0, -box.y0));
++		ctm = fz_concat(ctm, fz_scale((float) pw / bw, (float) ph / bh));
++		/* fz_fill_image maskeye bakmaz; saydam yerler siyah kalmasin diye maske kirpma olarak verilir. */
++		if (img->mask && !img->imagemask)
++			fz_clip_image_mask(ctx, dev, img->mask, ctm, fz_infinite_rect);
++		fz_fill_image(ctx, dev, img, ctm, 1, fz_default_color_params);
++		if (img->mask && !img->imagemask)
++			fz_pop_clip(ctx, dev);
++		fz_close_device(ctx, dev);
++		buf = fz_new_buffer_from_pixmap_as_png(ctx, pix, fz_default_color_params);
++	}
++	fz_always(ctx)
++	{
++		fz_drop_device(ctx, dev);
++		fz_drop_pixmap(ctx, pix);
++	}
++	fz_catch(ctx)
++		fz_rethrow(ctx);
++	return buf;
++}
++
+ static void dev_fill_image(fz_context *ctx, fz_device *dev_, fz_image *img, fz_matrix ctm, float alpha, fz_color_params color_params)
+ {
+ 	fz_docx_device *dev = (fz_docx_device*) dev_;
+@@ -253,17 +317,30 @@ static void dev_fill_image(fz_context *ctx, fz_device *dev_, fz_image *img, fz_m
+ 		fz_buffer *png = NULL;
+ 		unsigned char *data = NULL;
+ 		size_t datasize = 0;
++		/* Dik (dondurulmemis, aynalanmamis) resim ham baytlarla gider; digerleri gorunen kutuya islenir. */
++		fz_rect box = fz_transform_rect(fz_unit_rect, ctm);
++		int upright = ctm.a > 0 && ctm.d > 0 && fabsf(ctm.b) < 0.01f && fabsf(ctm.c) < 0.01f;
++		float pos_x = ctm.e, pos_y = ctm.f;
+ 		/* Yalniz sonlu olmayan ya da sifir boyut piksele doner; ince resim docx.c'de >=1 EMU olur. */
+ 		if (!isfinite(disp_w) || !(disp_w > 0))
+ 			disp_w = (float) img->w;
+ 		if (!isfinite(disp_h) || !(disp_h > 0))
+ 			disp_h = (float) img->h;
++		if (!upright && isfinite(box.x0) && isfinite(box.y0) && box.x1 - box.x0 > 0 && box.y1 - box.y0 > 0)
++		{
++			disp_w = box.x1 - box.x0;
++			disp_h = box.y1 - box.y0;
++			pos_x = box.x0;
++			pos_y = box.y0;
++		}
++		else
++			upright = 1;
+ 		fz_var(png);
+ 		fz_var(data);
+ 		fz_var(type);
+ 		fz_try(ctx)
+ 		{
+-			if (compressed && compressed->buffer && compressed->params.type == FZ_IMAGE_JPEG && !img->mask
++			if (compressed && compressed->buffer && compressed->params.type == FZ_IMAGE_JPEG && !img->mask && upright
+ 				&& img->colorspace && (fz_colorspace_is_gray(ctx, img->colorspace) || fz_colorspace_is_rgb(ctx, img->colorspace)))
+ 			{
+ 				unsigned char *src;
+@@ -274,7 +351,7 @@ static void dev_fill_image(fz_context *ctx, fz_device *dev_, fz_image *img, fz_m
+ 			}
+ 			else
+ 			{
+-				png = image_as_png_with_mask(ctx, img);
++				png = upright ? image_as_png_with_mask(ctx, img) : image_as_png_transformed(ctx, img, ctm, box);
+ 				datasize = fz_buffer_extract(ctx, png, &data);
+ 				type = "png";
+ 			}
+@@ -294,8 +371,8 @@ static void dev_fill_image(fz_context *ctx, fz_device *dev_, fz_image *img, fz_m
+ 			if (extract_add_image(
+ 					dev->writer->extract,
+ 					type,
+-					ctm.e /*x*/,
+-					ctm.f /*y*/,
++					pos_x /*x*/,
++					pos_y /*y*/,
+ 					disp_w /*w*/,
+ 					disp_h /*h*/,
+ 					data,
+diff --git a/mupdf/thirdparty/extract/src/extract.c b/mupdf/thirdparty/extract/src/extract.c
+index 7255d55..2b99e3a 100644
+--- a/mupdf/thirdparty/extract/src/extract.c
++++ b/mupdf/thirdparty/extract/src/extract.c
+@@ -2240,6 +2240,11 @@ int extract_process(
+ 	extract_astring_init(&extract->contentss[extract->contentss_num]);
+ 	extract->contentss_num += 1;
+ 
++	/* PDF App: ilk sayfadan sonraki her PDF sayfasi Word'de yeni sayfadan baslar; ayrac 1 pt yuksekliginde bos paragraf. */
++	if (extract->format == extract_format_DOCX && extract->contentss_num > 1
++		&& extract_astring_cat(extract->alloc, &extract->contentss[extract->contentss_num - 1],
++			"\n     <w:p><w:pPr><w:pageBreakBefore/><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"20\" w:lineRule=\"exact\"/></w:pPr></w:p>\n")) goto end;
++
+ 	if (extract_document_join(extract->alloc, &extract->document, extract->layout_analysis, extract->master_space_guess)) goto end;
+ 
+ 	switch (extract->format)

@@ -1,0 +1,86 @@
+diff --git a/build.rs b/build.rs
+index 1b4f2f8..706130f 100644
+--- a/build.rs
++++ b/build.rs
+@@ -41,6 +41,7 @@ fn run() -> Result<()> {
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-image-rewriter.c");
+     println!("cargo:rerun-if-changed=mupdf/source/fitz/output-jpeg.c");
+     println!("cargo:rerun-if-changed=mupdf/source/fitz/output-docx.c");
++    println!("cargo:rerun-if-changed=mupdf/thirdparty/extract/src/docx.c");
+     println!("cargo:rerun-if-changed=mupdf/source/fitz/random.c");
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-crypt.c");
+     if fs::read_dir("mupdf").map_or(true, |d| d.count() == 0) {
+diff --git a/mupdf/source/fitz/output-docx.c b/mupdf/source/fitz/output-docx.c
+index d4e31ea..493ad55 100644
+--- a/mupdf/source/fitz/output-docx.c
++++ b/mupdf/source/fitz/output-docx.c
+@@ -30,6 +30,7 @@
+ 
+ #include <assert.h>
+ #include <errno.h>
++#include <math.h>
+ #include <string.h>
+ 
+ 
+@@ -185,9 +186,17 @@ static void dev_fill_image(fz_context *ctx, fz_device *dev_, fz_image *img, fz_m
+ 		 * gosterir). JPEG gri/RGB ise baytlar kopyalanir (fz_buffer_extract resmin kendi
+ 		 * tamponunu bosaltirdi); gerisi PNG'ye cevrilir. Cevrilemeyen resim atlanir.
+ 		 */
++		/* Gorunen boyut (nokta); extract <wp:extent> icin ister. */
++		float disp_w = sqrtf(ctm.a * ctm.a + ctm.b * ctm.b);
++		float disp_h = sqrtf(ctm.c * ctm.c + ctm.d * ctm.d);
+ 		fz_buffer *png = NULL;
+ 		unsigned char *data = NULL;
+ 		size_t datasize = 0;
++		/* Yalniz sonlu olmayan ya da sifir boyut piksele doner; ince resim docx.c'de >=1 EMU olur. */
++		if (!isfinite(disp_w) || !(disp_w > 0))
++			disp_w = (float) img->w;
++		if (!isfinite(disp_h) || !(disp_h > 0))
++			disp_h = (float) img->h;
+ 		fz_var(png);
+ 		fz_var(data);
+ 		fz_var(type);
+@@ -226,8 +235,8 @@ static void dev_fill_image(fz_context *ctx, fz_device *dev_, fz_image *img, fz_m
+ 					type,
+ 					ctm.e /*x*/,
+ 					ctm.f /*y*/,
+-					img->w /*w*/,
+-					img->h /*h*/,
++					disp_w /*w*/,
++					disp_h /*h*/,
+ 					data,
+ 					datasize,
+ 					writer_image_free,
+diff --git a/mupdf/thirdparty/extract/src/docx.c b/mupdf/thirdparty/extract/src/docx.c
+index ee25b00..7d97f6d 100644
+--- a/mupdf/thirdparty/extract/src/docx.c
++++ b/mupdf/thirdparty/extract/src/docx.c
+@@ -233,6 +233,10 @@ docx_append_image(
+ 		extract_astring_t *output,
+ 		image_t           *image)
+ {
++	/* PDF App: Word <wp:extent> olmadan resimli dosyayi acmaz; boyut nokta, EMU = nokta * 12700. */
++	double cxd = image->w * 12700.0, cyd = image->h * 12700.0;
++	int cx = cxd > 20000000 ? 20000000 : (cxd >= 1 ? (int) (cxd + 0.5) : 1);
++	int cy = cyd > 20000000 ? 20000000 : (cyd >= 1 ? (int) (cyd + 0.5) : 1);
+ 	extract_astring_cat(alloc, output, "\n");
+ 	extract_astring_cat(alloc, output, "     <w:p>\n");
+ 	extract_astring_cat(alloc, output, "       <w:r>\n");
+@@ -241,7 +245,7 @@ docx_append_image(
+ 	extract_astring_cat(alloc, output, "         </w:rPr>\n");
+ 	extract_astring_cat(alloc, output, "         <w:drawing>\n");
+ 	extract_astring_cat(alloc, output, "           <wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" wp14:anchorId=\"7057A832\" wp14:editId=\"466EB3FB\">\n");
+-	//extract_astring_cat(alloc, output, "             <wp:extent cx=\"2933700\" cy=\"2200275\"/>\n");
++	extract_astring_catf(alloc, output, "             <wp:extent cx=\"%i\" cy=\"%i\"/>\n", cx, cy);
+ 	//extract_astring_cat(alloc, output, "             <wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"9525\"/>\n");
+ 	extract_astring_cat(alloc, output, "             <wp:docPr id=\"1\" name=\"Picture 1\"/>\n");
+ 	extract_astring_cat(alloc, output, "             <wp:cNvGraphicFramePr>\n");
+@@ -272,7 +276,7 @@ docx_append_image(
+ 	extract_astring_cat(alloc, output, "                   <pic:spPr bwMode=\"auto\">\n");
+ 	extract_astring_cat(alloc, output, "                     <a:xfrm>\n");
+ 	extract_astring_cat(alloc, output, "                       <a:off x=\"0\" y=\"0\"/>\n");
+-	//extract_astring_cat(alloc, output, "                       <a:ext cx=\"2933700\" cy=\"2200275\"/>\n");
++	extract_astring_catf(alloc, output, "                       <a:ext cx=\"%i\" cy=\"%i\"/>\n", cx, cy);
+ 	extract_astring_cat(alloc, output, "                     </a:xfrm>\n");
+ 	extract_astring_cat(alloc, output, "                     <a:prstGeom prst=\"rect\">\n");
+ 	extract_astring_cat(alloc, output, "                       <a:avLst/>\n");

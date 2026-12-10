@@ -1,0 +1,26 @@
+diff --git a/mupdf/thirdparty/extract/src/docx.c b/mupdf/thirdparty/extract/src/docx.c
+index 4f5f572..f0e395e 100644
+--- a/mupdf/thirdparty/extract/src/docx.c
++++ b/mupdf/thirdparty/extract/src/docx.c
+@@ -655,6 +655,9 @@ extract_document_to_docx_content(
+ 			{
+ 				double y_paragraph;
+ 				double y_table;
++				/* PDF App: resim gibi paragraf olmayan ogeler atlanir; yoksa resimden sonraki butun metin kaybolur. */
++				while (content && content->type != content_block && content->type != content_paragraph)
++					content = content_iterator_next(&cit);
+ 				/* Next block or NULL if none. */
+ 				block_t *block = (content && content->type == content_block) ? (block_t *)content : NULL;
+ 				/* Next paragraph or NULL if none. */
+@@ -728,6 +731,11 @@ extract_document_to_docx_content(
+ 						goto end;
+ 					table = content_table_iterator_next(&tit);
+ 				}
++				else
++				{
++					/* PDF App: ilk satirsiz paragraf sonsuz donguye yol acmasin. */
++					content = content_iterator_next(&cit);
++				}
+ 			}
+ 
+ 			if (images)

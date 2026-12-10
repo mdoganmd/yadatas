@@ -1,0 +1,109 @@
+diff --git a/build.rs b/build.rs
+--- a/build.rs
++++ b/build.rs
+@@ -39,6 +39,7 @@ fn run() -> Result<()> {
+     println!("cargo:rerun-if-changed=wrapper/story.c");
+     println!("cargo:rerun-if-changed=mupdf/source/html/html-layout.c");
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-font-add.c");
++    println!("cargo:rerun-if-changed=mupdf/source/html/css-apply.c");
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-write.c");
+     println!("cargo:rerun-if-changed=mupdf/source/fitz/load-jpeg.c");
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-image-rewriter.c");
+diff --git a/mupdf/source/html/css-apply.c b/mupdf/source/html/css-apply.c
+--- a/mupdf/source/html/css-apply.c
++++ b/mupdf/source/html/css-apply.c
+@@ -1153,7 +1153,6 @@ fz_add_css_font_face(fz_context *ctx, fz_html_font_set *set, fz_archive *zip, co
+ 	fz_css_property *prop;
+ 	fz_font *font = NULL;
+ 	fz_buffer *buf = NULL;
+-	fz_stream *stm = NULL;
+ 	int is_bold, is_italic, is_small_caps;
+ 	char path[2048];
+ 
+@@ -1193,26 +1192,20 @@ fz_add_css_font_face(fz_context *ctx, fz_html_font_set *set, fz_archive *zip, co
+ 
+ 	fz_var(buf);
+ 	fz_var(font);
+-	fz_var(stm);
+ 
+ 	fz_try(ctx)
+ 	{
+ 		if (fz_has_archive_entry(ctx, zip, path))
+ 			buf = fz_read_archive_entry(ctx, zip, path);
+ 		else
+-		{
+-			stm = fz_try_open_file(ctx, src);
+-			if (stm == NULL)
+-				fz_throw(ctx, FZ_ERROR_FORMAT, "cannot locate font '%s' specified by css", src);
+-			buf = fz_read_all(ctx, stm, 0);
+-		}
++			/* Diskten yedek yazi tipi yok: @font-face yalniz arsivden yuklenir (yerel/UNC dosya sizmasin). */
++			fz_throw(ctx, FZ_ERROR_FORMAT, "cannot locate font '%s' specified by css", src);
+ 		font = fz_new_font_from_buffer(ctx, NULL, buf, 0, 0);
+ 		fz_add_html_font_face(ctx, set, family, is_bold, is_italic, is_small_caps, path, font);
+ 	}
+ 	fz_always(ctx)
+ 	{
+ 		fz_drop_buffer(ctx, buf);
+-		fz_drop_stream(ctx, stm);
+ 		fz_drop_font(ctx, font);
+ 	}
+ 	fz_catch(ctx)
+diff --git a/mupdf/source/html/html-layout.c b/mupdf/source/html/html-layout.c
+--- a/mupdf/source/html/html-layout.c
++++ b/mupdf/source/html/html-layout.c
+@@ -2048,8 +2048,14 @@ static float largest_min_width(fz_context *ctx, fz_html_box *box)
+ 	{
+ 		fz_html_flow *flow;
+ 		for (flow = box->u.flow.head; flow; flow = flow->next)
+-			if (flow->w > r_min)
+-				r_min = flow->w;
++		{
++			float w = flow->w;
++			/* overflow-wrap: break-word kelime satir ortasinda bolunur; en az 2 em'e daralabilir (genis tablo sayfaya sigsin). */
++			if (flow->type == FLOW_WORD && flow->box->style->overflow_wrap == OVERFLOW_WRAP_BREAK_WORD)
++				w = fz_min(w, 2 * flow->box->s.layout.em);
++			if (w > r_min)
++				r_min = w;
++		}
+ 	}
+ 	else
+ 	{
+@@ -4785,6 +4791,12 @@ static int enumerate_flow_box(fz_context *ctx, fz_html_box *box, float page_top,
+ 			pos.rect.y0 = node->y - node->h * 0.8f;
+ 			pos.rect.x1 = node->x + node->w;
+ 			pos.rect.y1 = node->y + node->h * 0.2f;
++			if (node->type == FLOW_IMAGE)
++			{
++				/* Resimde y taban cizgisi degil ust kenardir. */
++				pos.rect.y0 = node->y;
++				pos.rect.y1 = node->y + node->h;
++			}
+ 			pos.rectangle_num = rect_num;
+ 			cb(ctx, arg, &pos);
+ 		}
+@@ -4848,3 +4860,11 @@ void fz_story_positions(fz_context *ctx, fz_story *story, fz_story_position_call
+ 		if (enumerate_box(ctx, box, page_top, page_bot, cb, arg, 0, story->rect_count+1, &restart))
+ 			break;
+ }
++
++/* Bir sonraki sayfanin baslangic konumu (cizimden sonra okunur): ayni uclu iki sayfa ust uste gelirse dizgi ilerlemiyor demektir. */
++void fz_story_restart_key(fz_story *story, size_t key[3])
++{
++	key[0] = story ? (size_t)story->restart_place.start : 0;
++	key[1] = story ? (size_t)story->restart_place.start_flow : 0;
++	key[2] = story ? (size_t)story->restart_place.start_flags : 0;
++}
+diff --git a/wrapper/story.c b/wrapper/story.c
+--- a/wrapper/story.c
++++ b/wrapper/story.c
+@@ -26,6 +26,9 @@ void mupdf_draw_story(fz_context *ctx, fz_story *story, fz_device *dev, fz_matri
+     TRY_CATCH_VOID(fz_draw_story(ctx, story, dev, ctm));
+ }
+ 
++/* Sayfa baslangic konumu anahtari (html-layout.c); atlama kontrolu icin. */
++void fz_story_restart_key(fz_story *story, size_t key[3]);
++
+ /* Geri cagri fz_try disindan cagrilir; Rust tarafi paniklememeli (catch_unwind). */
+ void mupdf_story_positions(fz_context *ctx, fz_story *story, fz_story_position_callback *cb, void *arg, mupdf_error_t **errptr)
+ {

@@ -1,0 +1,121 @@
+diff --git a/build.rs b/build.rs
+index 0fdbfa9..1b4f2f8 100644
+--- a/build.rs
++++ b/build.rs
+@@ -40,6 +40,7 @@ fn run() -> Result<()> {
+     println!("cargo:rerun-if-changed=mupdf/source/fitz/load-jpeg.c");
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-image-rewriter.c");
+     println!("cargo:rerun-if-changed=mupdf/source/fitz/output-jpeg.c");
++    println!("cargo:rerun-if-changed=mupdf/source/fitz/output-docx.c");
+     println!("cargo:rerun-if-changed=mupdf/source/fitz/random.c");
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-crypt.c");
+     if fs::read_dir("mupdf").map_or(true, |d| d.count() == 0) {
+diff --git a/mupdf/source/fitz/output-docx.c b/mupdf/source/fitz/output-docx.c
+index 803e3ec..d4e31ea 100644
+--- a/mupdf/source/fitz/output-docx.c
++++ b/mupdf/source/fitz/output-docx.c
+@@ -180,56 +180,62 @@ static void dev_fill_image(fz_context *ctx, fz_device *dev_, fz_image *img, fz_m
+ 	dev->writer->ctx = ctx;
+ 	fz_try(ctx)
+ 	{
+-		if (compressed)
++		/*
++		 * PDF App: Word yalniz JPEG ve PNG resimleri acar (raw/flate vb. dosyayi bozuk
++		 * gosterir). JPEG gri/RGB ise baytlar kopyalanir (fz_buffer_extract resmin kendi
++		 * tamponunu bosaltirdi); gerisi PNG'ye cevrilir. Cevrilemeyen resim atlanir.
++		 */
++		fz_buffer *png = NULL;
++		unsigned char *data = NULL;
++		size_t datasize = 0;
++		fz_var(png);
++		fz_var(data);
++		fz_var(type);
++		fz_try(ctx)
+ 		{
+-			if (0) { /* For alignment */ }
+-			else if (compressed->params.type == FZ_IMAGE_RAW) type = "raw";
+-			else if (compressed->params.type == FZ_IMAGE_FAX) type = "fax";
+-			else if (compressed->params.type == FZ_IMAGE_FLATE) type = "flate";
+-			else if (compressed->params.type == FZ_IMAGE_LZW) type = "lzw";
+-			else if (compressed->params.type == FZ_IMAGE_BROTLI) type = "brotli";
+-			else if (compressed->params.type == FZ_IMAGE_BMP) type = "bmp";
+-			else if (compressed->params.type == FZ_IMAGE_GIF) type = "gif";
+-			else if (compressed->params.type == FZ_IMAGE_JBIG2) type = "jbig2";
+-			else if (compressed->params.type == FZ_IMAGE_JPEG) type = "jpeg";
+-			else if (compressed->params.type == FZ_IMAGE_JPX) type = "jpx";
+-			else if (compressed->params.type == FZ_IMAGE_JXR) type = "jxr";
+-			else if (compressed->params.type == FZ_IMAGE_PNG) type = "png";
+-			else if (compressed->params.type == FZ_IMAGE_PNM) type = "pnm";
+-			else if (compressed->params.type == FZ_IMAGE_TIFF) type = "tiff";
+-
+-			if (type)
++			if (compressed && compressed->buffer && compressed->params.type == FZ_IMAGE_JPEG
++				&& img->colorspace && (fz_colorspace_is_gray(ctx, img->colorspace) || fz_colorspace_is_rgb(ctx, img->colorspace)))
+ 			{
+-				/* Write out raw data. */
+-				unsigned char *data;
+-				size_t datasize = fz_buffer_extract(ctx, compressed->buffer, &data);
+-				if (extract_add_image(
+-						dev->writer->extract,
+-						type,
+-						ctm.e /*x*/,
+-						ctm.f /*y*/,
+-						img->w /*w*/,
+-						img->h /*h*/,
+-						data,
+-						datasize,
+-						writer_image_free,
+-						dev->writer
+-						))
+-				{
+-					fz_throw(ctx, FZ_ERROR_LIBRARY, "Failed to add image type=%s", type);
+-				}
++				unsigned char *src;
++				datasize = fz_buffer_storage(ctx, compressed->buffer, &src);
++				data = fz_malloc(ctx, datasize);
++				memcpy(data, src, datasize);
++				type = "jpeg";
+ 			}
+ 			else
+ 			{
+-				/* We don't recognise this image type, so ignore. */
++				png = fz_new_buffer_from_image_as_png(ctx, img, fz_default_color_params);
++				datasize = fz_buffer_extract(ctx, png, &data);
++				type = "png";
+ 			}
+ 		}
+-		else
++		fz_always(ctx)
++			fz_drop_buffer(ctx, png);
++		fz_catch(ctx)
+ 		{
+-			/*
+-			 * Compressed data not available, so we could write out
+-			 * raw pixel values. But for now we ignore.
+-			 */
++			fz_free(ctx, data);
++			data = NULL;
++			type = NULL;
++			fz_report_error(ctx);
++		}
++
++		if (type && data)
++		{
++			if (extract_add_image(
++					dev->writer->extract,
++					type,
++					ctm.e /*x*/,
++					ctm.f /*y*/,
++					img->w /*w*/,
++					img->h /*h*/,
++					data,
++					datasize,
++					writer_image_free,
++					dev->writer
++					))
++			{
++				fz_throw(ctx, FZ_ERROR_LIBRARY, "Failed to add image type=%s", type);
++			}
+ 		}
+ 	}
+ 	fz_always(ctx)

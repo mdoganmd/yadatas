@@ -1,0 +1,14 @@
+target/
+node_modules/
+dist/
+.devtools/
+.cargo/config.toml
+tests/fixtures/generated/
+src-tauri/gen/
+.superpowers/
+crates/mupdf-sys-patched/
+e2e/golden/*.new.png
+tests/fixtures/deneme/
+
+# Gerçek UDF örnekleri kişisel veri içerir; yalnız bu bilgisayarda kalır.
+tests/fixtures/udf/

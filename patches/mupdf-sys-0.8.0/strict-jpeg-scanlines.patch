@@ -1,0 +1,115 @@
+diff --git a/mupdf/source/fitz/load-jpeg.c b/mupdf/source/fitz/load-jpeg.c
+--- a/mupdf/source/fitz/load-jpeg.c
++++ b/mupdf/source/fitz/load-jpeg.c
+@@ -423,6 +423,11 @@
+ 
+ 		jpeg_read_header(&cinfo, 1);
+ 
++		if (strict)
++		{
++			cinfo.scale_num = 1;
++			cinfo.scale_denom = 8;
++		}
+ 		jpeg_start_decompress(&cinfo);
+ 
+ 		if (cinfo.output_components == 1)
+@@ -435,49 +440,58 @@
+ 		if (!colorspace)
+ 			fz_throw(ctx, FZ_ERROR_FORMAT, "cannot determine colorspace");
+ 
+-		image = fz_new_pixmap(ctx, colorspace, cinfo.output_width, cinfo.output_height, NULL, 0);
+-
+-		if (extract_exif_resolution(cinfo.marker_list, &image->xres, &image->yres, NULL))
+-			/* XPS prefers EXIF resolution to JFIF density */;
+-		else if (extract_app13_resolution(cinfo.marker_list, &image->xres, &image->yres))
+-			/* XPS prefers APP13 resolution to JFIF density */;
+-		else if (cinfo.density_unit == 1)
+-		{
+-			image->xres = cinfo.X_density;
+-			image->yres = cinfo.Y_density;
+-		}
+-		else if (cinfo.density_unit == 2)
+-		{
+-			image->xres = cinfo.X_density * 254 / 100;
+-			image->yres = cinfo.Y_density * 254 / 100;
+-		}
+-
+-		if (image->xres <= 0) image->xres = 96;
+-		if (image->yres <= 0) image->yres = 96;
+-
+-		fz_clear_pixmap(ctx, image);
+-
+-		row[0] = fz_malloc(ctx, (size_t)cinfo.output_components * cinfo.output_width);
+-		dp = image->samples;
+-		stride = image->stride - image->w * (size_t)image->n;
+-		while (cinfo.output_scanline < cinfo.output_height)
+-		{
+-			jpeg_read_scanlines(&cinfo, row, 1);
+-
+-			// Invert CMYK polarity for some CMYK images (see comment in filter-dct for details).
+-			if (cinfo.out_color_space == JCS_CMYK && cinfo.Adobe_transform == 2)
+-				invert_cmyk(row[0], image->stride);
+-
+-			sp = row[0];
+-			for (x = 0; x < cinfo.output_width; x++)
++		if (strict)
++		{
++			/* Tam taramayı doğrulamak için pikselleri saklamak gerekmez. */
++			row[0] = fz_malloc(ctx, (size_t)cinfo.output_components * cinfo.output_width);
++			while (cinfo.output_scanline < cinfo.output_height)
++				jpeg_read_scanlines(&cinfo, row, 1);
++			jpeg_finish_decompress(&cinfo);
++		}
++		else
++		{
++			image = fz_new_pixmap(ctx, colorspace, cinfo.output_width, cinfo.output_height, NULL, 0);
++
++			if (extract_exif_resolution(cinfo.marker_list, &image->xres, &image->yres, NULL))
++				/* XPS prefers EXIF resolution to JFIF density */;
++			else if (extract_app13_resolution(cinfo.marker_list, &image->xres, &image->yres))
++				/* XPS prefers APP13 resolution to JFIF density */;
++			else if (cinfo.density_unit == 1)
+ 			{
+-				for (k = 0; k < cinfo.output_components; k++)
+-					*dp++ = *sp++;
++				image->xres = cinfo.X_density;
++				image->yres = cinfo.Y_density;
+ 			}
+-			dp += stride;
+-		}
+-		if (strict)
+-			jpeg_finish_decompress(&cinfo);
++			else if (cinfo.density_unit == 2)
++			{
++				image->xres = cinfo.X_density * 254 / 100;
++				image->yres = cinfo.Y_density * 254 / 100;
++			}
++
++			if (image->xres <= 0) image->xres = 96;
++			if (image->yres <= 0) image->yres = 96;
++
++			fz_clear_pixmap(ctx, image);
++
++			row[0] = fz_malloc(ctx, (size_t)cinfo.output_components * cinfo.output_width);
++			dp = image->samples;
++			stride = image->stride - image->w * (size_t)image->n;
++			while (cinfo.output_scanline < cinfo.output_height)
++			{
++				jpeg_read_scanlines(&cinfo, row, 1);
++
++				// Invert CMYK polarity for some CMYK images (see comment in filter-dct for details).
++				if (cinfo.out_color_space == JCS_CMYK && cinfo.Adobe_transform == 2)
++					invert_cmyk(row[0], image->stride);
++
++				sp = row[0];
++				for (x = 0; x < cinfo.output_width; x++)
++				{
++					for (k = 0; k < cinfo.output_components; k++)
++						*dp++ = *sp++;
++				}
++				dp += stride;
++			}
++		}
+ 	}
+ 	fz_always(ctx)
+ 	{

@@ -1,0 +1,25 @@
+body { margin: 0; font-family: YdBody, YdAlt, YdSym, sans-serif; line-height: 1.35; color: #1b2430; overflow-wrap: break-word; }
+p { margin: 0 0 0.6em 0; }
+h1, h2, h3, h4, h5, h6 { font-weight: bold; color: #17324d; line-height: 1.25; page-break-after: avoid; }
+h1 { font-size: 1.75em; margin: 0 0 0.6em 0; }
+h2 { font-size: 1.3em; color: #1e4163; margin: 1.1em 0 0.5em 0; }
+h3 { font-size: 1.1em; color: #2c4e70; margin: 0.9em 0 0.4em 0; }
+h4, h5, h6 { font-size: 1em; color: #2c4e70; margin: 0.8em 0 0.3em 0; }
+a { color: #1d5fa3; text-decoration: underline; }
+del, s { text-decoration: line-through; }
+/* page-break-before: left/right kullanılmaz: boş sayfa ekler, story_tests'teki ilerleme denetimi yanılır. */
+/* MuPDF satır içi öğeye arka plan çizmez (yalnız blok kutulara); gri çip yerine ayırt edici renk. */
+code { font-family: YdMono, monospace; font-size: 0.9em; color: #9c2f4a; }
+pre { font-family: YdMono, monospace; font-size: 0.85em; line-height: 1.4; background-color: #f3f4f6; border-left: 3px solid #9aa5b4; padding: 0.6em 0.8em; margin: 0.6em 0; white-space: pre-wrap; overflow-wrap: break-word; }
+pre code { font-size: 1em; color: #1e242b; }
+blockquote { margin: 0.7em 0; padding: 0.5em 0.8em; border-left: 2px solid #2b6cb0; background-color: #f7f9fc; color: #364152; }
+hr { border: none; border-top: 1px solid #cfd7e0; margin: 1em 0; }
+ul, ol { margin: 0.4em 0 0.6em 0; padding-left: 1.6em; }
+li { margin: 0.15em 0; }
+/* Tablo hücrelerinde sözcük kırma kapalı: MuPDF'nin sütun hesabı kırma açıkken kısa sözcükleri bile böler ("S/ayfa"). Sayfaya
+   sığmayan tablo için render_html sınıfı ekleyip yeniden dizer; MuPDF o zaman sütunların en küçük genişliğini 2 em'e indirir. */
+table { border-collapse: collapse; width: 100%; margin: 0.6em 0; font-size: 0.95em; border-top: 1.5px solid #435366; border-bottom: 1.5px solid #435366; overflow-wrap: normal; }
+table.yd-wrap { overflow-wrap: break-word; }
+th { font-weight: bold; text-align: left; padding: 0.3em 0.5em; color: #17324d; border-bottom: 1px solid #435366; }
+td { padding: 0.3em 0.5em; border-top: 1px solid #e2e7ed; }
+.sym { font-family: YdSym, YdBody, sans-serif; }

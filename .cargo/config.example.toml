@@ -1,0 +1,6 @@
+[build]
+target-dir = "target"
+
+[env]
+MUPDF_MSVC_PLATFORM_TOOLSET = "v143"
+LIBCLANG_PATH = { value = ".devtools/venv/Lib/site-packages/clang/native", relative = true }

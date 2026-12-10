@@ -1,0 +1,209 @@
+--- a/mupdf/source/pdf/pdf-interpret.c
++++ b/mupdf/source/pdf/pdf-interpret.c
+@@ -1530,6 +1530,7 @@
+ 	int ocg;
+ 	int depth;
+ 	int cut_depth;
++	int open_bakes;
+ 	int count;
+ 	int gstate, in_text, xbalance;
+ 	size_t offset;
+@@ -1558,6 +1559,7 @@
+ 			fz_append_byte(ctx, filter->baked_marks, matched);
+ 			if (matched)
+ 			{
++				++filter->open_bakes;
+ 				++filter->count;
+ 				return;
+ 			}
+@@ -1573,6 +1575,8 @@
+ 	}
+ 	else if (!strcmp(word, "EMC"))
+ 	{
++		if (!filter->depth && filter->ocg)
++			return;
+ 		if (!filter->depth || operands)
+ 			fz_throw(ctx, FZ_ERROR_SYNTAX, "unmatched marked content");
+ 		if (filter->baked_marks)
+@@ -1580,6 +1584,7 @@
+ 			int matched = filter->baked_marks->data[--filter->baked_marks->len];
+ 			if (matched)
+ 			{
++				--filter->open_bakes;
+ 				--filter->depth;
+ 				return;
+ 			}
+@@ -1598,6 +1603,11 @@
+ 		}
+ 		--filter->depth;
+ 	}
++	/* Çıkarılan Q'nun işleç sınırı kalsın, işaret dosyaya yazılmasın. */
++	else if (filter->ocg > 0 && !filter->cut_depth && !filter->baked_marks &&
++		!strcmp(word, "MP") && (!strcmp(csi->name, "YadatasPageInfoWrap") ||
++			!strcmp(pdf_to_name(ctx, csi->obj), "YadatasPageInfoWrap")))
++		return;
+ 	else if (filter->ocg < 0 && !filter->cut_depth && !strcmp(word, "Do") &&
+ 		operands == 1 && pdf_to_num(ctx, pdf_lookup_resource(ctx, proc->rstack,
+ 			PDF_NAME(XObject), csi->name)) == -filter->ocg)
+@@ -1854,7 +1864,8 @@
+ 	}
+ 	while (tok != PDF_TOK_EOF);
+ 
+-	if (filter && (filter->depth || in_text_array || operands))
++	if (filter && (filter->cut_depth || filter->open_bakes ||
++		(!filter->ocg && (filter->depth || in_text_array || operands))))
+ 		fz_throw(ctx, FZ_ERROR_SYNTAX, "incomplete marked content");
+ 	if (syntax_errors > 0)
+ 		fz_warn(ctx, "encountered syntax errors; page may not be correct");
+@@ -1957,6 +1968,36 @@
+ 	}
+ 	fz_catch(ctx)
+ 		fz_rethrow(ctx);
++}
++
++/* Eksik birleştirilmiş akıştan kısmi içerik yazılmasın. */
++static fz_stream *
++open_yadatas_contents(fz_context *ctx, pdf_document *doc, pdf_obj *contents)
++{
++	int n;
++	fz_stream *stm;
++
++	if (!pdf_is_array(ctx, contents))
++	{
++		if (!pdf_is_stream(ctx, contents))
++			fz_throw(ctx, FZ_ERROR_FORMAT, "invalid page content stream");
++		return pdf_open_contents_stream(ctx, doc, contents);
++	}
++	n = pdf_array_len(ctx, contents);
++	if (n == 0)
++		return fz_open_memory(ctx, (const unsigned char *)"", 0);
++	stm = fz_open_concat(ctx, n, 1);
++	fz_try(ctx)
++	{
++		for (int i = 0; i < n; ++i)
++			fz_concat_push_drop(ctx, stm, pdf_open_stream(ctx, pdf_array_get(ctx, contents, i)));
++	}
++	fz_catch(ctx)
++	{
++		fz_drop_stream(ctx, stm);
++		fz_rethrow(ctx);
++	}
++	return stm;
+ }
+ 
+ /* Akışın tamamı ayrıştırılmadan sayfanın içeriği değiştirilmez. */
+@@ -1974,6 +2015,8 @@
+ 	pdf_lexbuf buf;
+ 	yadatas_marked_filter filter = {0};
+ 	int count = 0;
++	int pushed = 0, parsing = 1;
++	int strict = rewrite != 0 || ocg == 0;
+ 
+ 	if (pdf_is_null(ctx, contents))
+ 		return 0;
+@@ -1982,6 +2025,8 @@
+ 	fz_var(out);
+ 	fz_var(baked_marks);
+ 	fz_var(updated);
++	fz_var(pushed);
++	fz_var(parsing);
+ 	pdf_lexbuf_init(ctx, &buf, PDF_LEXBUF_SMALL);
+ 	pdf_init_csi(ctx, &csi, doc, &buf, NULL);
+ 	fz_try(ctx)
+@@ -1994,10 +2039,14 @@
+ 		filter.baked_marks = baked_marks;
+ 		proc = pdf_new_buffer_processor(ctx, out, 0, 1);
+ 		pdf_processor_push_resources(ctx, proc, res);
+-		stm = pdf_open_contents_stream(ctx, doc, contents);
++		pushed = 1;
++		stm = strict ? open_yadatas_contents(ctx, doc, contents) : pdf_open_contents_stream(ctx, doc, contents);
+ 		pdf_process_stream(ctx, proc, &csi, stm, &filter);
++		if (strict && stm->error)
++			fz_throw(ctx, FZ_ERROR_FORMAT, "damaged page content stream");
+ 		pdf_process_end(ctx, proc, &csi);
+ 		pdf_close_processor(ctx, proc);
++		parsing = 0;
+ 		if (rewrite && filter.count)
+ 		{
+ 			updated = pdf_add_stream(ctx, doc, out, NULL, 0);
+@@ -2007,22 +2056,23 @@
+ 	}
+ 	fz_always(ctx)
+ 	{
++		if (pushed)
++			pdf_drop_obj(ctx, pdf_processor_pop_resources(ctx, proc));
+ 		if (proc)
+-		{
+-			pdf_drop_obj(ctx, pdf_processor_pop_resources(ctx, proc));
+ 			proc->close_processor = NULL;
+-		}
+ 		pdf_drop_processor(ctx, proc);
+ 		fz_drop_stream(ctx, stm);
+ 		fz_drop_buffer(ctx, out);
+ 		fz_drop_buffer(ctx, baked_marks);
+ 		pdf_drop_obj(ctx, updated);
++		pdf_clear_stack(ctx, &csi);
+ 		pdf_lexbuf_fin(ctx, &buf);
+ 	}
+ 	fz_catch(ctx)
+ 	{
+ 		int error = fz_caught(ctx);
+-		if (error != FZ_ERROR_SYNTAX && error != FZ_ERROR_FORMAT)
++		if (!parsing || (error != FZ_ERROR_SYNTAX && error != FZ_ERROR_FORMAT &&
++			(ocg || error == FZ_ERROR_ABORT || error == FZ_ERROR_TRYLATER || error == FZ_ERROR_SYSTEM)))
+ 			fz_rethrow(ctx);
+ 		fz_ignore_error(ctx);
+ 		count = -1;
+--- a/mupdf/source/pdf/pdf-op-filter.c
++++ b/mupdf/source/pdf/pdf-op-filter.c
+@@ -3125,9 +3125,7 @@
+ 	/* Filigran katmanı erişilebilirlik anahtarı taşımıyorsa sıraya yeni bir etiket eklemez. */
+ 	if (!keys && !strcmp(tag, "OC") &&
+ 		pdf_name_eq(ctx, pdf_dict_get(ctx, cooked, PDF_NAME(Type)), PDF_NAME(OCG)) &&
+-		pdf_is_string(ctx, pdf_dict_gets(ctx, cooked, "YadatasPageInfo")) &&
+-		!strcmp(pdf_to_text_string(ctx, pdf_dict_get(ctx, cooked, PDF_NAME(Name))),
+-			"Yadata\305\237 filigran\304\261"))
++		pdf_dict_gets(ctx, cooked, "YadatasPageInfo"))
+ 		return;
+ 	/* Çözülemeyen ad (silinen sayfada da çözülmez) 0 sayılır; iki taraf aynı sayıyı verir. */
+ 	fz_append_byte(ctx, p->marks, keys);
+--- a/wrapper/pdf_document.c
++++ b/wrapper/pdf_document.c
+@@ -121,13 +121,37 @@
+ 	return count;
+ }
+ 
++/* JPEG'in gerçek boyutu PDF sözlüğünden bağımsızdır. */
++static void check_page_info_jpeg_header(fz_context *ctx, fz_image *image)
++{
++	fz_compressed_buffer *compressed = fz_compressed_image_buffer(ctx, image);
++	if (compressed && compressed->params.type == FZ_IMAGE_JPEG)
++	{
++		fz_image *header = fz_new_image_from_buffer(ctx, compressed->buffer);
++		int matches = header->w == image->w && header->h == image->h;
++		fz_drop_image(ctx, header);
++		if (!matches)
++			fz_throw(ctx, FZ_ERROR_FORMAT, "watermark JPEG dimensions differ");
++	}
++}
++
+ fz_image *mupdf_pdf_load_page_info_image(fz_context *ctx, pdf_document *doc, pdf_obj *obj, mupdf_error_t **errptr)
+ {
+ 	fz_image *image = NULL;
++	fz_var(image);
+ 	fz_try(ctx)
++	{
+ 		image = pdf_load_image(ctx, doc, obj);
++		check_page_info_jpeg_header(ctx, image);
++		if (image->mask)
++			check_page_info_jpeg_header(ctx, image->mask);
++	}
+ 	fz_catch(ctx)
++	{
++		fz_drop_image(ctx, image);
++		image = NULL;
+ 		mupdf_save_error(ctx, errptr);
++	}
+ 	return image;
+ }
+ 

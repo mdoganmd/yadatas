@@ -1,0 +1,71 @@
+diff --git a/build.rs b/build.rs
+index 6174ecc..0fdbfa9 100644
+--- a/build.rs
++++ b/build.rs
+@@ -33,6 +33,9 @@ fn run() -> Result<()> {
+     // PDF App: cc emits rerun-if-env-changed, which turns off rebuild-on-change; rebuild when the patched file changes.
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-store.c");
+     println!("cargo:rerun-if-changed=wrapper/pdf_document.c");
++    println!("cargo:rerun-if-changed=wrapper/writer.c");
++    println!("cargo:rerun-if-changed=wrapper/text.c");
++    println!("cargo:rerun-if-changed=wrapper/archive.c");
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-write.c");
+     println!("cargo:rerun-if-changed=mupdf/source/fitz/load-jpeg.c");
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-image-rewriter.c");
+diff --git b/wrapper/archive.c b/wrapper/archive.c
+new file mode 100644
+index 0000000..aaf73f6
+--- /dev/null
++++ b/wrapper/archive.c
+@@ -0,0 +1,22 @@
++#include "internal.h"
++
++/* Zip arsivi okuma: yalniz testlerde .docx icerigini denetlemek icin */
++fz_archive *mupdf_open_archive(fz_context *ctx, const char *path, mupdf_error_t **errptr)
++{
++    TRY_CATCH(fz_archive*, NULL, fz_open_archive(ctx, path));
++}
++
++fz_buffer *mupdf_read_archive_entry(fz_context *ctx, fz_archive *archive, const char *name, mupdf_error_t **errptr)
++{
++    TRY_CATCH(fz_buffer*, NULL, fz_read_archive_entry(ctx, archive, name));
++}
++
++int mupdf_count_archive_entries(fz_context *ctx, fz_archive *archive, mupdf_error_t **errptr)
++{
++    TRY_CATCH(int, 0, fz_count_archive_entries(ctx, archive));
++}
++
++const char *mupdf_list_archive_entry(fz_context *ctx, fz_archive *archive, int idx, mupdf_error_t **errptr)
++{
++    TRY_CATCH(const char*, NULL, fz_list_archive_entry(ctx, archive, idx));
++}
+diff --git a/wrapper/text.c b/wrapper/text.c
+index 441086d..fed0114 100644
+--- a/wrapper/text.c
++++ b/wrapper/text.c
+@@ -6,6 +6,11 @@ fz_text *mupdf_new_text(fz_context *ctx, mupdf_error_t **errptr)
+     TRY_CATCH(fz_text*, NULL, fz_new_text(ctx));
+ }
+ 
++void mupdf_show_string(fz_context *ctx, fz_text *text, fz_font *font, fz_matrix trm, const char *s, mupdf_error_t **errptr)
++{
++    TRY_CATCH_VOID(fz_show_string(ctx, text, font, trm, s, 0, 0, FZ_BIDI_LTR, FZ_LANG_UNSET));
++}
++
+ /* StrokeState */
+ fz_stroke_state *mupdf_default_stroke_state(fz_context *ctx)
+ {
+diff --git a/wrapper/writer.c b/wrapper/writer.c
+index 7029bd4..d7d7d33 100644
+--- a/wrapper/writer.c
++++ b/wrapper/writer.c
+@@ -19,3 +19,8 @@ void mupdf_document_writer_end_page(fz_context *ctx, fz_document_writer *writer,
+ {
+     TRY_CATCH_VOID(fz_end_page(ctx, writer));
+ }
++
++void mupdf_document_writer_close(fz_context *ctx, fz_document_writer *writer, mupdf_error_t **errptr)
++{
++    TRY_CATCH_VOID(fz_close_document_writer(ctx, writer));
++}

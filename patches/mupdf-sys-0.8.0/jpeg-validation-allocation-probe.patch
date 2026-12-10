@@ -1,0 +1,58 @@
+diff --git a/wrapper/pdf_document.c b/wrapper/pdf_document.c
+--- a/wrapper/pdf_document.c
++++ b/wrapper/pdf_document.c
+@@ -163,6 +163,43 @@
+ {
+     extern int fz_jpeg_decodes_cleanly(fz_context *, const unsigned char *, size_t);
+     TRY_CATCH(int, 0, fz_jpeg_decodes_cleanly(ctx, bytes, len));
++}
++
++/* Satır tamponu ve libjpeg ayırmaları aynı bağlamdan geçer. */
++static void *jpeg_probe_malloc(void *user, size_t size)
++{
++    size_t *largest = user;
++    if (size > *largest)
++        *largest = size;
++    return malloc(size);
++}
++
++static void *jpeg_probe_realloc(void *user, void *ptr, size_t size)
++{
++    size_t *largest = user;
++    if (size > *largest)
++        *largest = size;
++    return realloc(ptr, size);
++}
++
++static void jpeg_probe_free(void *user, void *ptr)
++{
++    (void)user;
++    free(ptr);
++}
++
++size_t mupdf_jpeg_validation_largest_allocation(const unsigned char *bytes, size_t len, mupdf_error_t **errptr)
++{
++    size_t largest = 0;
++    fz_alloc_context alloc = { &largest, jpeg_probe_malloc, jpeg_probe_realloc, jpeg_probe_free };
++    fz_context *ctx = fz_new_context(&alloc, NULL, 0);
++    if (!ctx)
++        return 0;
++
++    largest = 0;
++    int clean = mupdf_jpeg_decodes_cleanly(ctx, bytes, len, errptr);
++    fz_drop_context(ctx);
++    return clean ? largest : 0;
+ }
+ 
+ void mupdf_os_random_32(fz_context *ctx, unsigned char *out, mupdf_error_t **errptr)
+diff --git a/wrapper/wrapper.h b/wrapper/wrapper.h
+--- a/wrapper/wrapper.h
++++ b/wrapper/wrapper.h
+@@ -8,6 +8,7 @@
+ int64_t mupdf_pdf_measure_document(fz_context *ctx, pdf_document *pdf, pdf_write_options pwo,
+         int *images, int64_t *image_bytes, struct mupdf_error **errptr);
+ int mupdf_jpeg_decodes_cleanly(fz_context *ctx, const unsigned char *bytes, size_t len, struct mupdf_error **errptr);
++size_t mupdf_jpeg_validation_largest_allocation(const unsigned char *bytes, size_t len, struct mupdf_error **errptr);
+ void mupdf_os_random_32(fz_context *ctx, unsigned char *out, struct mupdf_error **errptr);
+ int mupdf_pdf_filter_yadatas_marked_contents(fz_context *ctx, pdf_document *doc, pdf_obj *page, int ocg, int rewrite, struct mupdf_error **errptr);
+ fz_image *mupdf_pdf_load_page_info_image(fz_context *ctx, pdf_document *doc, pdf_obj *obj, struct mupdf_error **errptr);

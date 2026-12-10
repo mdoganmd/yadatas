@@ -1,0 +1,68 @@
+# Yadataş
+
+[Türkçe](README.md)
+
+<p align="center"><img src="src-tauri/icons/128x128@2x.png" alt="Yadataş logo" width="128"></p>
+
+**Yadataş** is a lightweight, plain PDF editor for Windows. Everything runs on your computer; your documents are never sent anywhere.
+
+## Download
+
+[**Download the latest release**](https://github.com/mdoganmd/yadatas/releases/latest) — Windows 10/11, 64-bit.
+
+The installer (`Yadatas_..._x64-setup.exe`) is unsigned. If Windows SmartScreen warns you, choose **More info → Run anyway**. The installer also installs WebView2 if it is missing.
+
+## What it does
+
+- **Reading:** fast PDF viewing, tabs, thumbnail panel, search, book mode (two facing pages), full screen, printing, dark and light themes.
+- **Editing:** annotations (highlight, pen, note, text box, image, signature), form filling, text editing, permanent redaction.
+- **Pages and files:** page editing, merge, split, compression, password and permissions, watermark, page numbers, header/footer.
+- **OCR:** makes scanned pages searchable (using Windows' built-in recognizer).
+- **Scan:** turns phone photos into one PDF, with detected and straightened page corners.
+- **Converter:** Office → PDF (Word, Excel, PowerPoint; needs Microsoft Office installed), UDF → PDF, image → PDF, PDF → image (PNG, JPEG, TIFF), PDF → Word, PDF → text, PDF ↔ Markdown.
+- **UYAP UDF:** shows UDF documents read-only and displays their e-signature info.
+- **Markdown:** reads `.md` files, edits them with a side-by-side preview, and saves them.
+
+## Screenshots
+
+![PDF view](.github/ekran-pdf.png)
+
+![Annotate tool open (highlighter)](.github/ekran-isaretle.png)
+
+![PDF in book mode](.github/ekran-1-pdf.png)
+
+![Markdown editing](.github/ekran-2-markdown.png)
+
+![Dark theme](.github/ekran-3-koyu.png)
+
+(The screenshots show the Turkish interface; English can be chosen in Settings.)
+
+## Privacy
+
+Yadataş makes no network connections: your documents never leave your computer, and the app does not download or send anything on its own. Web images in Markdown are not loaded. If you click a web link in a PDF, the address opens in your default browser; you can turn this off in Settings. OCR and Office → PDF also use the Windows and Office components already on your computer.
+
+## Requirements
+
+- OCR needs a Turkish or English OCR language pack installed in Windows (Settings → Time & language → Language).
+- Office → PDF needs Microsoft Office installed.
+
+## Building from source
+
+You need: Node.js (tried with 26), Rust (1.99), Git, Python 3 and Visual Studio Build Tools (C++ workload, `v14x` platform toolset).
+
+```powershell
+pwsh scripts/setup-dev.ps1        # installs libclang into .devtools/venv, finds the toolset, writes .cargo/config.toml
+pwsh scripts/setup-mupdf-sys.ps1  # prepares the patched mupdf-sys
+npm ci
+npm run tauri build
+```
+
+- `setup-dev.ps1` installs nothing system-wide; it only works inside the project folder.
+- `setup-mupdf-sys.ps1` takes the `mupdf-sys` 0.8.0 crate from the local cargo cache, verifies its checksum, unpacks it into `crates/mupdf-sys-patched` and applies the patches under `patches/`. If the crate is not in the cache it runs `cargo fetch` once (its only network step).
+- The installer is produced under `target/release/bundle/nsis/`.
+- Optional: if `link.exe` hangs during the build, run `cargo` commands with `-j 2`.
+- If `CARGO_TARGET_DIR` is set in your environment it overrides the `target-dir` setting in `.cargo/config.toml`; leave it unset.
+
+## License
+
+Yadataş is distributed under the [GNU AGPL-3.0](LICENSE) (because the MuPDF library it uses is AGPL). Copyright: mdoganmd. Licenses of the third-party software it uses are in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt). The Outfit font is distributed under the [SIL Open Font License 1.1](src/assets/fonts/OFL.txt).

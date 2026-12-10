@@ -1,0 +1,118 @@
+diff --git a/build.rs b/build.rs
+index 0760f40..9d24745 100644
+--- a/build.rs
++++ b/build.rs
+@@ -28,6 +28,7 @@ fn main() {
+ fn run() -> Result<()> {
+     // PDF App: cc emits rerun-if-env-changed, which turns off rebuild-on-change; rebuild when the patched file changes.
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-store.c");
++    println!("cargo:rerun-if-changed=wrapper/pdf_document.c");
+     if fs::read_dir("mupdf").map_or(true, |d| d.count() == 0) {
+         Err(
+             "The `mupdf` directory is empty, did you forget to pull the submodules?\n\
+diff --git a/mupdf/include/mupdf/pdf/font.h b/mupdf/include/mupdf/pdf/font.h
+index bab5721..a4ee5af 100644
+--- a/mupdf/include/mupdf/pdf/font.h
++++ b/mupdf/include/mupdf/pdf/font.h
+@@ -165,4 +165,7 @@ int pdf_font_writing_supported(fz_context *ctx, fz_font *font);
+ */
+ void pdf_subset_fonts(fz_context *ctx, pdf_document *doc, int pages_len, const int *pages);
+ 
++/* PDF App: like pdf_subset_fonts, but only touches fonts whose font file object number is in allow. */
++void pdf_subset_fonts_only(fz_context *ctx, pdf_document *doc, int pages_len, const int *pages, int allow_len, const int *allow);
++
+ #endif
+diff --git a/mupdf/source/pdf/pdf-subset.c b/mupdf/source/pdf/pdf-subset.c
+index 8fb1f2b..840482d 100644
+--- a/mupdf/source/pdf/pdf-subset.c
++++ b/mupdf/source/pdf/pdf-subset.c
+@@ -58,6 +58,10 @@ typedef struct
+ 	int max;
+ 	int len;
+ 	font_usage_t *font;
++	/* PDF App: when restrict_fonts is set, only fonts whose font file object number is in allow are ever modified. */
++	int restrict_fonts;
++	int allow_len;
++	const int *allow;
+ } fonts_usage_t;
+ 
+ typedef struct
+@@ -215,7 +219,7 @@ font_analysis_Tf(fz_context *ctx, pdf_processor *proc, const char *name, pdf_fon
+ 	/* Check for duplicate fonts. (Fonts in the document that have
+ 	 * the font stream included multiple times as different objects).
+ 	 * This can happen with naive insertion routines. */
+-	if (i == p->usage->len)
++	if (i == p->usage->len && !p->usage->restrict_fonts)
+ 	{
+ 		for (i = 0; i < p->usage->len; i++)
+ 		{
+@@ -689,13 +693,18 @@ static pdf_obj *get_subtype(fz_context *ctx, font_usage_t *font)
+ 	return subtype;
+ }
+ 
+-void
+-pdf_subset_fonts(fz_context *ctx, pdf_document *doc, int len, const int *pages)
++/* PDF App: allow_len < 0 subsets every font; otherwise only fonts whose font file object number is in allow. */
++static void
++subset_fonts_impl(fz_context *ctx, pdf_document *doc, int len, const int *pages, int allow_len, const int *allow)
+ {
+ 	int i, j;
+ 	pdf_page *page = NULL;
+ 	fonts_usage_t usage = { 0 };
+ 
++	usage.restrict_fonts = allow_len >= 0;
++	usage.allow_len = allow_len;
++	usage.allow = allow;
++
+ 	fz_var(page);
+ 
+ 	fz_try(ctx)
+@@ -744,7 +753,18 @@ pdf_subset_fonts(fz_context *ctx, pdf_document *doc, int len, const int *pages)
+ 		{
+ 			font_usage_t *font = &usage.font[i];
+ 			pdf_obj *subtype = get_subtype(ctx, font);
+-			int symbolic = get_symbolic(ctx, font);
++			int symbolic;
++
++			if (allow_len >= 0)
++			{
++				int k, found = 0;
++				for (k = 0; k < allow_len; k++)
++					if (allow[k] == font->num)
++						found = 1;
++				if (!found)
++					continue;
++			}
++			symbolic = get_symbolic(ctx, font);
+ 			if (symbolic < 0)
+ 				continue;
+ 
+@@ -806,3 +826,15 @@ pdf_subset_fonts(fz_context *ctx, pdf_document *doc, int len, const int *pages)
+ 	fz_catch(ctx)
+ 		fz_rethrow(ctx);
+ }
++
++void
++pdf_subset_fonts(fz_context *ctx, pdf_document *doc, int len, const int *pages)
++{
++	subset_fonts_impl(ctx, doc, len, pages, -1, NULL);
++}
++
++void
++pdf_subset_fonts_only(fz_context *ctx, pdf_document *doc, int len, const int *pages, int allow_len, const int *allow)
++{
++	subset_fonts_impl(ctx, doc, len, pages, allow_len, allow);
++}
+diff --git a/wrapper/pdf_document.c b/wrapper/pdf_document.c
+index 418d0ac..6b32929 100644
+--- a/wrapper/pdf_document.c
++++ b/wrapper/pdf_document.c
+@@ -328,3 +328,8 @@ void mupdf_pdf_abandon_operation(fz_context *ctx, pdf_document *doc, mupdf_error
+ {
+     TRY_CATCH_VOID(pdf_abandon_operation(ctx, doc));
+ }
++
++void mupdf_pdf_subset_fonts(fz_context *ctx, pdf_document *pdf, int len, const int *pages, int allow_len, const int *allow, mupdf_error_t **errptr)
++{
++    TRY_CATCH_VOID(pdf_subset_fonts_only(ctx, pdf, len, pages, allow_len, allow));
++}

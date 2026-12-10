@@ -1,0 +1,304 @@
+:root{
+  --font:"Segoe UI Variable","Segoe UI",system-ui,sans-serif;
+  --blur:26px; --saturate:1.6;
+  --r-lg:20px; --r-md:12px; --r-sm:8px;
+  --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:24px;
+  --ease:cubic-bezier(.2,.8,.2,1); --dur:.34s;
+  --win-r:12px; --titlebar-h:38px;
+  --brand-font:"Outfit",var(--font); --brand-weight:600;
+  --tb-brand-size:32px; --tb-brand-mark:24px;
+  --home-brand-logo:56px;
+  --home-brand-name-size:32px; --home-brand-name-line:38px; --home-brand-space:19px;
+  --about-logo:36px; --about-name-size:16px; --about-name-line:20px; --about-version-line:16px; --about-privacy-line:19px;
+
+  --surface-a-outer:#EDE6D8; --surface-a-panel:rgba(252,249,243,.94);
+  --surface-c-outer:#DEE6EB; --surface-c-panel:rgba(249,251,253,.94);
+  --bg-outer:var(--surface-c-outer);
+  --canvas:#EFF3F5;
+  --titlebar:rgba(232,238,242,.90);
+  --text:#0D1B2A; --text-dim:#4A5B6B;
+  --glass:rgba(249,251,253,.76);
+  --glass-strong:var(--surface-c-panel);
+  --glass-border:rgba(255,255,255,.88);
+  --glass-edge:rgba(13,27,42,.12);
+  --glass-shadow:0 12px 34px rgba(13,27,42,.14),0 2px 6px rgba(13,27,42,.07);
+  --hover:rgba(13,27,42,.06);
+  --active:rgba(13,27,42,.12);
+  --seg-on:#FFFFFF;
+  --accent:#0B6E64; --accent-text:#ffffff; --accent-soft:rgba(11,110,100,.11); --accent-ink:#0A6259;
+  --danger:#cf2236; --danger-text:#ffffff; --danger-soft:rgba(207,34,54,.12);
+  --ok:#12613c; --ok-soft:#e0f4e7;
+  --office-word:#2b6cb0; --office-excel:#1e7e4a; --office-ppt:#b9531f;
+  --redact-erase:#a31d30; --redact-white:#ffffff; --redact-black:#14171d; --redact-apply-pad:14px;
+  --redact-find-field-h:36px; --redact-find-pattern-w:92px; --redact-find-pattern-h:30px;
+  --redact-find-action-h:26px; --redact-find-chip-h:22px; --redact-find-check-r:5px;
+  --redact-confirm-icon:20px; --redact-confirm-btn-w:108px; --redact-confirm-head-gap:10px; --redact-confirm-obj-gap:6px; --redact-confirm-title-line:24px; --redact-confirm-text-line:19px; --redact-confirm-band-gap:20px; --redact-confirm-band-pt:14px; --redact-confirm-band-pb:18px; --redact-confirm-band-bg:rgba(20,26,40,.035);
+  --redact-confirm-line:20px;
+  --redact-find-text-line:18px; --redact-find-note-line:17px;
+  --draft-white-fill:rgba(130,138,154,.24); --draft-white-line:#677084;
+  --draft-black-fill:rgba(20,23,29,.48); --draft-black-line:#14171d; --draft-sel:var(--accent);
+  --draft-dash:4px; --draft-repeat:7px; --draft-radius:2px; --draft-handle-inset:-4px;
+  --draft-text-line:var(--sheet-danger); --draft-text-edge:rgba(255,255,255,.78);
+  --scrim:rgba(218,227,234,.56);
+
+  --page:#ffffff; --page-text:#2a2f3a; --page-dim:#677084; --page-line:#dadee6;
+  --page-shadow:0 1px 2px rgba(0,0,0,.08),0 14px 44px rgba(30,40,64,.20);
+  --mark:#d3263a;
+  --canvas-glow:rgba(226,238,248,.65);
+  --select-option-bg:var(--page);
+  color-scheme:light;
+}
+[data-theme=dark]{
+  --bg-outer:#0b0c0f;
+  --canvas:#16181d;
+  --titlebar:rgba(27,29,35,.88);
+  --text:#f3f5f9; --text-dim:#a9b1bf;
+  --glass:rgba(33,36,44,.76);
+  --glass-strong:rgba(30,33,41,.92);
+  --glass-border:rgba(255,255,255,.14);
+  --glass-edge:rgba(0,0,0,.55);
+  --glass-shadow:0 16px 44px rgba(0,0,0,.52),0 2px 8px rgba(0,0,0,.36);
+  --hover:rgba(255,255,255,.09);
+  --active:rgba(255,255,255,.16);
+  --seg-on:#3b404c;
+  --accent:#2DD4BF; --accent-text:#0D1B2A; --accent-soft:rgba(45,212,191,.16); --accent-ink:#2DD4BF;
+  --office-word:#5b9bd5; --office-excel:#4caf7a; --office-ppt:#e07a4f;
+  --danger:#ff6f7c; --danger-text:#1c050a; --danger-soft:rgba(255,111,124,.18);
+  --ok:#80e1a8; --ok-soft:#203c32;
+  --redact-erase:#e55765;
+  --draft-white-fill:rgba(130,138,154,.24); --draft-white-line:#677084;
+  --draft-black-fill:rgba(20,23,29,.48); --draft-black-line:#14171d; --draft-sel:var(--accent);
+  --scrim:rgba(7,8,11,.52);
+  --page:#fbfbfc;
+  --select-option-bg:var(--canvas);
+  --canvas-glow:rgba(255,255,255,.05);
+  --page-shadow:0 1px 2px rgba(0,0,0,.5),0 18px 54px rgba(0,0,0,.6);
+  color-scheme:dark;
+}
+:root{--stamp-ink:#000; --thumb-mini-shadow:0 1px 3px rgba(0,0,0,.25); --thumb-outline:2px; --mk-size:7px; --mk-ring:1px; --hit:rgba(255,205,40,.5); --hit-other:rgba(110,110,110,.3); --hit-mark:rgb(255,205,40); --hit-mark-ink:#000; --thumb-paper:#fff; --thumb-pad:6px; --thumb-pad-x:4px; --thumb-gap-y:5px; --thumb-w:72px; --thumb-label:18px; --fs-thumb:11px}
+:root{--md-ul-off:3px; --md-toc-item-h:28px; --md-toc-fs:13px; --md-toc-lh:18px; --md-toc-lbl-fs:11px; --md-toc-lbl-lh:16px; --md-toc-ind-1:22px; --md-toc-ind-2:34px; --md-toc-ind-3:46px; --md-card-pad-t:28px; --md-card-pad-b:32px; --md-p-gap:8px; --md-h1-mb:10px; --md-h1-pb:8px; --md-h2-mt:14px; --md-h2-mb:6px; --md-h3-mt:12px; --md-h3-mb:4px; --md-code-pad-x:5px; --md-code-pad-y:1px; --md-pre-pad-y:9px; --md-pre-pad-x:14px; --md-cell-pad-y:6px; --md-cell-pad-x:12px; --md-bar:3px; --md-hr-gap:14px; --md-r-xs:5px; --md-check:15px; --md-li-gap:2px; --md-list-ind:22px; --md-note-pad-x:8px; --md-note-fs:12px; --md-note-lh:18px; --md-table-gap:10px
+}
+:root{--md-text-w:760px; --md-pad-x:44px; --md-toc-w:176px; --md-toc-gap:20px; --md-top:24px; --md-accent:#0B6E64; --md-accent-ink:#0A6259; --md-code-bg:rgba(13,27,42,.045); --md-code-border:rgba(13,27,42,.10); --md-quote-bg:rgba(11,110,100,.05); --md-table-head:rgba(13,27,42,.035); --md-mono:"Cascadia Code","Cascadia Mono",Consolas,"Courier New",monospace}
+:root{--rail-w:52px;--rail-x:14px;--card-w:310px;--thumbs-w:116px;--thumbs-edge-hit:12px;--thumbs-edge-line:2px;--fly-w:236px;--fly-gap:12px;--page-gap:var(--sp-4)}
+
+:root{
+  --inset-l:calc(var(--rail-x) + var(--rail-w-live,var(--rail-w)) + var(--page-gap)); --inset-r:0px;
+  --sp-half:2px; --sp-1h:6px; --sp-sep:5px;
+  --r-xs:3px; --r-field:7px;
+  --hairline:1px; --hairline-half:.5px;
+  --opacity-disabled:.4; --opacity-rail:.62;
+  --glow-size:1200px 600px; --glow-pos:50% -10%;
+  --wc-w:46px; --ib-size:36px; --zv-w:40px; --zv-h:22px; --sep-w:24px;
+  --fs-base:14px; --focus-w:2px; --ic-size:20px; --ic-win-size:10px;
+  --fs-title:12.5px; --fs-small:12px; --fs-zv:10.5px;
+}
+[data-theme=dark]{--opacity-rail:.85; --crop-bg:#12141a; --crop-dim:rgba(7,9,14,.62); --crop-track:rgba(255,255,255,.16)} /* :root ile aynı özgüllük: sonra gelmeli */
+
+:root{
+  --r-pill:99px; --tab-h:28px; --tab-w:190px; --tab-min-w:124px; --tab-gap:var(--sp-1); --tab-slot-opacity:.4; --tab-float-opacity:.78; --tab-float-lift:-3px;
+  --tab-shadow:0 1px 3px rgba(13,27,42,.14),0 0 0 1px rgba(13,27,42,.08);
+  --dot-size:7px; --arr-size:24px; --pop-w:300px; --tbgear-w:32px; --tbgear-h:30px;
+  --sp-2h:10px; --pop-max-h:min(60vh,420px); --mi-h:34px;
+  --fs-label:11px; --fs-mi:13px;
+  --x-size:20px; --x-ic:12px; --arr-ic:14px; --tlist-ic:16px; --plus-ic:18px; --mi-ic:16px; --gear-ic:18px;
+  --r-round:50%; --drag-min:40px; --pop-shift:-6px; --pop-scale:.98;
+  --opacity-arr-off:.3; --tip-h:26px; --tip-gap:6px; --tip-weight:550; --tip-delay:600ms;
+}
+
+:root{
+  --sheet-w:380px; --sw-w:42px; --sw-h:24px; --sw-knob:18px; --sw-knob-bg:#fff; --sw-knob-shadow:0 1px 3px rgba(0,0,0,.3); --seg-on-shadow:0 1px 3px rgba(13,27,42,.14);
+  --sheet-shift:16px; --sheet-scale:.97; --sw-pad:3px; --sw-travel:18px; --seg-pad:3px; --seg-btn-h:28px; --srow-h:48px; --fs-set-h:15px; --fs-set-row:13.5px; --fs-set-btn:12.5px; --sbtn-h:30px; --set-ib:30px; --set-ic:16px; --set-grp-weight:650; --set-flex-basis:150px;
+  --line:rgba(13,27,42,.11);
+  --surface-swatch-w:24px; --surface-swatch-h:16px;
+}
+[data-theme=dark]{
+  --line:rgba(255,255,255,.10); --redact-confirm-band-bg:rgba(255,255,255,.035);
+  --seg-on-shadow:0 1px 3px rgba(0,0,0,.16);
+  --tab-shadow:0 1px 3px rgba(0,0,0,.16),0 0 0 var(--hairline-half) var(--glass-edge);
+}
+
+:root{
+  --drop-line:rgba(74,91,107,.42); --drop-bw:1.5px; --btn-h:34px; --btn-ic:18px; --lbl-ls:.07em;
+  --home-w:920px; --home-left-min:300px; --home-left-max:380px; --drop-min-h:240px; --dico-size:44px;
+}
+[data-theme=dark]{--drop-line:rgba(169,177,191,.40)}
+
+:root{
+  --dlg-w:440px; --dlg-pad:24px; --dlg-gap-title:14px; --dlg-gap-body:14px; --dlg-gap-row:10px; --dlg-gap:28px; --dlg-text-size:13px; --dlg-file-ic:16px; --dlg-line:19px; --dlg-dng-hover:brightness(.94); --z-tip:30; --sv-tip-h:28px; --sv-tip-pad:0 12px 0 10px; --z-dialog:50; --ring-size:14px; --ring-stroke:2; --ring-track:.25; --ring-spin:.9s;
+  --rec-w:580px; --rec-ico-size:34px; --rec-btn-h:30px; --rec-tag-h:20px; --rec-name-size:14px; --rec-name-line:20px; --rec-line:18px;
+  --pw-field-h:34px; --fs-pw-title:17px; --pw-title-ls:-.005em; --lsheet-max:520px; --lsheet-ratio:1.414;
+  --lsheet-w:min(var(--lsheet-max),calc((100vh - var(--titlebar-h) - 2*var(--sp-5)) / var(--lsheet-ratio)));
+  --nb-h:36px; --nb-pad-x:20px; --nb-ic:16px; --nb-ring:22px; --nb-ring-ic:14px; --nb-ring-stroke:1.8; --nb-act-h:24px; --nb-x:16px; --nb-x-ic:10px; --nb-bar-w:64px; --nb-bar-h:6px; --nb-multi-pad-y:8px; --nb-multi-r:16px; --nb-multi-max:680px; --nb-line:18px; --nb-sub-line:17px; --z-notice:60;
+  --lsheet-pad:var(--sp-5); --lock-d:56px; --lock-ic:26px; --lock-stroke:1.6;
+  --sheet-accent:#0B6E64; --sheet-accent-text:#ffffff; --sheet-danger:#cf2236; --sheet-field:#f1f3f7; --sheet-field-focus:#ffffff;
+  --sheet-edge:#d5dae3; --sheet-chip:#eef0f5; --sheet-ink:#10131a;
+}
+:root{--find-w:370px; --find-pad-y:5px; --find-pad:var(--find-pad-y) 6px var(--find-pad-y) 14px; --find-ib:30px; --hit-r:3px; --find-gap:6px; --find-field-h:34px; --find-ic:18px; --find-hit-ring:1px; --find-shift:-10px; --find-scale:.97; --find-fade:.15s; --dur-zoom:.15s}
+:root{
+  --save-card-line-title:24px; --save-card-line:19px; --save-card-line-small:17px; --save-card-line-banner:20px;
+  --save-card-pad-x:14px; --save-card-btn-w:108px; --save-card-choice-d:18px; --save-card-check-r:5px;
+  --save-card-choice-line:rgba(74,91,107,.42);
+  --save-card-note-line:18px; --save-card-est-h:44px;
+  --save-card-summary-w:132px; --save-card-est-size-w:54px; --save-card-est-arrow-w:14px; --save-card-est-approx-w:60px;
+}
+[data-theme=dark]{--save-card-choice-line:var(--drop-line)}
+
+@media (prefers-reduced-motion:reduce){:root{--dur:0.01ms; --find-fade:0.01ms; --dur-zoom:0.01ms}}
+
+/* 1C-1: başlık çubuğu Kaydet düğmeleri (mockups/1c/kaydet-yeri/d.html) ve araçlar menüsü (layout-3.html .fly) */
+:root{
+  --tbk-gap:var(--sp-half); --tbk-color:var(--text-dim); --tbk-ic:18px; --tbk-size:var(--tab-h); --tbk-pad-l:var(--sp-1); --tbk-pad-r:var(--sp-1); --tbk-tip-top:calc(100% + var(--tip-gap));
+  --fly-pad:var(--sp-2); --fly-row-h:36px; --fly-row-pad:var(--sp-2h); --fly-ic:20px; --fly-pin-box:26px; --fly-pin-ic:16px; --fly-pin-rest:.7;
+  --fs-fly-head:var(--fs-label); --fs-fly-row:13.5px; --fly-row-weight:550; --fly-head-pad:var(--sp-2) var(--sp-2h) var(--sp-1h); --fly-head-gap:var(--sp-1);
+}
+
+/* 1C-1: Sayfaları düzenle penceresi (mockups/1c/sayfalari-duzenle/c.html) */
+:root{
+  --org-modal-w:calc(100% - 2 * round(down,5%,1px)); --org-modal-h:calc(100% - 2 * round(down,5%,1px)); --org-modal-max-w:1240px;
+  --org-grid-min:152px; --org-grid-gap:18px; --org-stage-h:148px; --org-sheet-w:96px; --org-sheet-h:136px;
+  --org-head-line:20px; --org-sum-line:18px;
+  --pk-dlg-w:860px; --pk-dlg-h:640px; --pk-cell:104px; --pk-stage-h:120px; --pk-sheet-w:79px; --pk-sheet-h:112px;
+  --org-chk-size:20px; --org-chk-ic:12px; --org-drop-w:3px; --org-drop-dot:7px; --org-drop-inset:4px; --org-vsep-h:20px;
+  --of-lab-w:104px; --org-ghost-opacity:.35; --fs-org-tag:10.5px; --org-tag-pad:1px 6px;
+  --org-card-bg:rgba(255,255,255,.36); --org-card-hover:rgba(255,255,255,.60); --org-tag-bg:rgba(20,26,40,.08);
+}
+[data-theme=dark]{--org-card-bg:rgba(255,255,255,.04); --org-card-hover:rgba(255,255,255,.08); --org-tag-bg:rgba(255,255,255,.10)}
+
+:root{--org-drag-shadow:0 18px 42px rgba(20,28,48,.26),0 4px 12px rgba(20,28,48,.14); --org-float-w:150px; --org-float-rot:2.2deg; --org-float-scale:1.03; --org-offscreen:-9999px;}
+[data-theme=dark]{--org-drag-shadow:0 22px 48px rgba(0,0,0,.62),0 6px 14px rgba(0,0,0,.40)}
+
+/* 1C-1: ana sayfa araç düğmeleri (mockups/1c/bol-birlestir/giris-sonra.html?v=b) */
+:root{--tool-row-gap:var(--sp-2); --tool-pill-h:34px; --tool-pill-pad:0 var(--sp-3)}
+
+/* 1C-1: Birleştir penceresi (mockups/1c/bol-birlestir-2/birlestir.html?v=a) ve çıktı klasörü ayarı (mockups/1c/bol-birlestir/ayar.html) */
+:root{
+  --bb-sheet-w:132px; --bb-sheet-h:187px; --bb-stage-h:204px; --bb-card-w:176px;
+  --bb-order-size:24px; --fs-bb-order:12px; --bb-stack-back-opacity:.8; --bb-stack-far-opacity:.5; --bb-stack-dx:5px; --bb-stack-dy:5px; --bb-pages-bg:var(--glass-strong); --fs-bb-pages:10.5px; --bb-pages-pad:1px var(--sp-2);
+  --bb-rm-size:22px; --bb-rm-ic:12px; --bb-lock-bg:#eceff4; --bb-lock-d:40px; --bb-lock-ic:20px; --bb-pw-h:28px; --bb-pw-ok:22px; --bb-pw-ok-ic:14px;
+  --bb-oname-w:280px;
+  --out-opt-gap:var(--sp-1); --out-radio-d:15px; --out-radio-dot:7px; --out-path-h:30px;
+}
+[data-theme=dark]{--bb-lock-bg:#262a33}
+/* 1C-1: Böl penceresi (mockups/1c/bol-birlestir-2/bol-b.html) */
+:root{
+  --bs-card-w:84px; --bs-sheet-w:62px; --bs-sheet-h:88px; --bs-stage-h:96px; --bs-gap-w:16px; --bs-row-gap:var(--sp-2);
+  --bs-cut-w:3px; --bs-cut-fine-w:2px; --bs-fine-opacity:.5; --bs-live-opacity:.55; --bs-cut-ic:20px; --bs-cut-ic-s:12px;
+  --bs-range-a:var(--accent-soft); --bs-range-b:var(--hover); --bs-side-w:296px; --bs-radio:16px; --bs-radio-bw:1.5px; --bs-radio-ring:3px;
+  --bs-prev-bg:var(--accent-soft); --bs-num-input-w:52px;
+}
+
+/* 1C-2: tam ekran okuma (Seçenek B) */
+:root{
+  --fs-strip-h:38px; --fs-edge-h:3px; --fs-edge-opacity:.55; --fs-name-max:180px;
+  --fs-exit-h:28px; --fs-reveal-px:4px; --fs-hide-gap:24px; --fs-sep-h:16px; --fs-ic:16px;
+}
+:root{--pr-dlg-w:1020px;--pr-dlg-h:690px;--pr-opts-w:452px;--pr-bar-h:6px;--pr-ctrl-h:34px;--pr-col-gap:12px;--pr-sub-gap:6px;--pr-percent-w:84px;--pr-muted-opacity:.65;--pr-hint-size:11.5px;--pr-hint-line:1.25}
+:root{--pr-opts-w-narrow:388px;--pr-hint-size-narrow:11px;--pr-hint-line-narrow:15px}
+:root{
+  --sel-text-bg:rgba(11,110,100,.24);
+  --hl-gray:#a0a5af; --hl-blue:#4da3ff; --hl-red:#ff5c6c; --hl-yellow:#ffdf38;
+  --sw-size:18px; --sw-bw:1.5px; --sw-border:rgba(0,0,0,.18); --sw-ring:2px; --sw-ring-gap:2px; --sw-plus-ic:12px;
+  --selcard-z:15; --selcard-ib:24px; --selcard-ic:14px; --selcard-sep-h:16px; --selcard-pad:3px 6px; --selcard-dot:14px; --selcard-dot-gap:4px; --selcard-plus-ic:8px;
+}
+[data-theme=dark]{ --sel-text-bg:rgba(45,212,191,.30); --sw-border:rgba(255,255,255,.22); }
+
+/* 2A Task 8: İşaretle çubuğu, renk seçici, kalınlık (mockups/2a/isaretle/arac-cubugu.html A, mockups/2a/kucuk/renk.html B, kalinlik.html B) */
+:root{
+  --ink-black:#1d222c; --mark-z:10; --mark-top:var(--sp-4);
+  --cp-w:293px; --cp-sv-h:142px; --cp-hue-h:14px; --cp-knob:17px; --cp-prev:34px; --cp-field-h:34px;
+  --thk-btn-h:31px; --thk-pop-w:226px; --thk-opt-h:38px; --thk-line-w:50px; --thk-sample-w:19px; --thk-ic:14px; --plus-ctx:24px;
+}
+
+/* 2A Task 9: nesneler, metin kutusu, yapışkan not (mockups/2a/isaretle/nesne.html A, mockups/2a/not-2/not.css 4. tur) */
+:root{
+  --note-ink:#966b24; --note-soft:rgba(150,107,36,.12); --note-pin-bg:var(--glass);
+  --sig-ink-black:#1d222c; --sig-ink-blue:#2a60e6;
+  --crop-bg:#dde1ea; --crop-dim:rgba(15,19,28,.48); --crop-track:rgba(20,26,40,.14); --crop-stage-h:180px; --crop-frame-w:280px; --crop-frame-h:112px; --crop-frame-line:1.5px; --crop-corner:9px; --crop-corner-w:2.5px; --crop-thumb:14px; --crop-track-h:4px; --crop-zb:26px; --crop-dim-spread:999px; --crop-range-min:80px; --crop-thumb-ring:2px; --crop-focus-gap:4px; --ann-scale:1.2; --swatch-ic:12px; --ctx-select-ic:14px;
+  --note-pin:24px; --note-pin-ic-k:.5833; --note-pin-r:10px; --note-gap:4px;
+  --note-card-w:236px; --note-card-r:16px; --note-card-pad:12px 12px 10px; --note-edit-h:128px; --note-btn-h:22px; --note-btn-w:52px; --note-badge:18px; --note-badge-ic:12px;
+  --obj-z:12; --obj-handle:8px; --obj-bw:1.5px; --obj-edit-bg:#fff; --obj-edit-ink:#1d222c;
+  --edit-text-z:7; --edit-hover-fill:rgba(11,110,100,.06); --edit-editor-border:2px; --edit-editor-radius:2px; --edit-pad-y:1px; --edit-pad-left:4px; --edit-pad-right:6px;
+  --edit-hover-x:6px; --edit-hover-y:3px; --edit-cover-x:4px; --edit-cover-y:2px;
+  --edit-status-h:40px; --edit-status-close:32px; --edit-status-pad-y:3px;
+  --edit-status-dot:3px; --edit-status-dot-top:14px; --edit-status-name-size:13px;
+  --edit-status-name-line:20px; --edit-status-hint-line:18px;
+  --ctx-field-h:30px; --ctx-ib:30px; --ctx-ic:16px; --ctx-fs:14px;
+  --ann-sp-half:2px; --ann-sp-1:5px; --ann-sp-1h:7px; --ann-sp-2:10px; --ann-sp-2h:12px; /* --ann-scale 1,2 ile çarpılıp yuvarlanmış tam piksel aralıklar: çubuk kesirli pikselde çizilip simgeleri bulanıklaştırmasın */ --ann-stroke:2; /* 24 birimlik simge 18 px'te 0,75 ile ölçeklenir: 2 birim = 1,5 px çizgi, 1,7 (1,275 px) bulanık çıkıyordu */ --ann-ib:34px; --ann-ic:18px; --ann-pad:5px; --ann-dot:18px; --ann-thk-h:30px; --ann-sep-h:20px; /* K: araç çubuğu boyu C (mockups/2a/isaretle/arac-boyu), 2A deneme düzeltmesi: bir kez daha %20 büyütüldü (K) */
+  --font-pop-w:226px; --size-pop-w:101px;
+}
+[data-theme=dark]{ --note-ink:#cfa457; --note-soft:rgba(207,164,87,.16); --note-pin-bg:rgba(20,29,52,.94); }
+:root{--handle-fill:#fff;--knob-ring:#fff;--knob-shadow:rgba(0,0,0,.45);--not-editor-bg-dark:rgba(16,18,24,.45)}
+
+/* 2B form alanları (alanlar.html C): sayfa kâğıdı üstünde açık mavi dolgu + belirgin alt çizgi; salt okunur çizgili soluk zemin */
+:root{--field-fill:rgba(11,110,100,.11); --field-fill-hover:rgba(11,110,100,.17); --field-line:rgba(11,110,100,.58); --field-line-soft:rgba(11,110,100,.24); --field-focus:#0B6E64; --field-focus-shadow:rgba(11,110,100,.18); --field-edit-bg:#ffffff; --field-edit-ink:#14171d; --field-ro:rgba(103,112,132,.09); --field-ro-line:rgba(103,112,132,.22); --field-ro-stripe:rgba(103,112,132,.11); --field-inert-bg:#eef1f6; --field-inert-line:#c4cbd8; --field-inert-ink:#636c7e; --field-list-bg:#ffffff; --field-list-line:#c5cddb; --field-list-sel:rgba(11,110,100,.12); --field-z:12; --field-r:4px}
+[data-theme=dark]{--field-fill:rgba(45,212,191,.17); --field-fill-hover:rgba(45,212,191,.25); --field-line:rgba(45,212,191,.70); --field-line-soft:rgba(45,212,191,.34); --field-focus:#2DD4BF; --field-focus-shadow:rgba(45,212,191,.30); --field-ro:rgba(169,177,191,.10); --field-ro-line:rgba(169,177,191,.28); --field-ro-stripe:rgba(169,177,191,.14); --field-list-sel:rgba(45,212,191,.22)}
+
+/* 2B form alanları: ölçüler ve gölgeler */
+:root{--field-bw:1.5px; --field-focus-fill:rgba(255,255,255,.55); --field-shadow:0 2px 8px var(--field-focus-shadow); --field-tip-shadow:0 4px 12px rgba(0,0,0,.22); --field-pop-shadow:0 8px 22px rgba(20,28,48,.18); --field-pop-gap:1px; --field-pop-pad:3px; --field-pop-max-h:220px; --field-pop-r:6px; --field-opt-px:7px; --field-opt-h:22px; --field-opt-r:4px; --field-opt-ic:12px; --field-stripe-a:4px; --field-stripe-b:8px; --field-ro-opacity:.76; --field-inert-opacity:.82; --field-caret:5px; --field-caret-r:5px}
+:root{--field-locked-opacity:.55; --field-font:Arial,"Segoe UI",sans-serif; --field-strong:650; --field-opt-stroke:2.4; --stamp-ghost-opacity:.75; --stamp-ghost-line:1px}
+
+:root[data-light-surface=a]:not([data-theme=dark]){
+  --bg-outer:var(--surface-a-outer); --canvas:#F8F4EC; --canvas-glow:rgba(255,255,255,.45); --titlebar:rgba(244,238,228,.90);
+  --text:#0E171D; --text-dim:#4A5962;
+  --glass:rgba(252,249,243,.76); --glass-strong:var(--surface-a-panel); --glass-border:rgba(255,255,255,.85); --glass-edge:rgba(14,23,29,.12);
+  --glass-shadow:0 12px 34px rgba(14,23,29,.14),0 2px 6px rgba(14,23,29,.07);
+  --hover:rgba(14,23,29,.06); --active:rgba(14,23,29,.12); --seg-on:#FFFFFF; --seg-on-shadow:0 1px 3px rgba(14,23,29,.14);
+  --drop-line:rgba(74,89,98,.42); --scrim:rgba(232,226,214,.58);
+  --line:rgba(14,23,29,.11); --tab-shadow:0 1px 3px rgba(14,23,29,.14),0 0 0 1px rgba(14,23,29,.08);
+}
+[data-surface-swatch=a]{--swatch-outer:var(--surface-a-outer);--swatch-panel:var(--surface-a-panel)}
+[data-surface-swatch=c]{--swatch-outer:var(--surface-c-outer);--swatch-panel:var(--surface-c-panel)}
+
+:root{
+  --webview-bg:var(--canvas);
+  --window-bg:var(--canvas);
+  --window-canvas:var(--canvas);
+  --window-titlebar:var(--titlebar);
+}
+:root[data-backdrop=acrylic]{
+  --webview-bg:transparent;
+  --window-bg:color-mix(in srgb,var(--bg-outer) 28%,transparent);
+  --window-canvas:color-mix(in srgb,var(--canvas) 68%,transparent);
+  --window-titlebar:color-mix(in srgb,var(--titlebar) 76%,transparent);
+  --backdrop-dialog:rgb(from var(--glass-strong) r g b);
+}
+
+:root{
+  --pi-width:362px;--pi-form-width:312px;--pi-row:34px;--pi-row-compact:30px;--pi-head-compact:20px;
+  --pi-label:84px;--pi-size-w:64px;--pi-slider-w:176px;--pi-value-w:40px;--pi-field:96px;--pi-remove-all-w:101px;
+  --pi-color-w:22px;--pi-grid-cell:28px;--pi-small-cell:22px;--pi-diagonal-w:80px;--pi-pos-note-w:150px;
+  --pi-option:28px;--pi-seg-gap:2px;--pi-seg-pad:3px;--pi-tight-gap:6px;--pi-note-size:12px;--pi-text-line:18px;--pi-title-line:22px;
+  --pi-more-pad:15px;--pi-more-title-gap:7px;
+  --pi-tab-columns:100px 100px 102px;--pi-kind-columns:152px 152px;
+  --pi-placement-columns:64px 64px;--pi-scope-columns:56px 58px;--pi-keep-columns:100px 108px;
+  --pi-format-columns:28px 50px 64px;--pi-token-columns:90px 116px 66px;
+  --pi-file-button:104px;--pi-mini-radius:5px;
+  --pi-gray:#677084;--pi-red:#cf2236;--pi-blue:#1e5fbf;--pi-green:#12613c;--pi-ink:#0d1b2a;
+}
+:root:lang(en){--pi-remove-all-w:81px}
+
+:root{
+  --cv-types-w:252px; --cv-opts-w:256px; --cv-type-h:32px; --cv-label-h:24px; --cv-line:18px;
+  --cv-row-min:64px; --cv-ok-size:20px; --cv-ok-ic:12px; --cv-thumb-w:40px; --cv-thumb-h:48px; --cv-grip-w:20px; --cv-rm:28px;
+  --cv-thumb-sun-opacity:.55; --cv-thumb-hill-opacity:.4; --cv-thumb-hill-h:28px;
+  /* UYARI: --cv-indet-steps = --cv-bar-w + --cv-indet-w, --cv-indet-total-steps = --cv-total-w + --cv-indet-total-w (elle toplanır; birlikte değiştirin) */
+  --cv-pill-h:22px; --cv-bar-w:80px; --cv-total-w:100px; --cv-bar-h:var(--sp-1h); --cv-indet-w:24px; --cv-indet-total-w:30px; --cv-indet-rest:28px; --cv-indet-total-rest:35px; --cv-indet-steps:104; --cv-indet-total-steps:130; --cv-indet-dur:1.4s; --cv-indet-total-dur:1.5s; --cv-bad-opacity:.72;
+  --cv-empty-hint-w:320px; --cv-note-icon-shift:-3px; --cv-float-z:12; --cv-float-max:360px; --cv-output-input-w:128px;
+}
+
+/* 3C-3: Tara ekranı (mockups/3c3/tara-a.html). Hepsi tam sayı piksel; çift olanlar ortalamada yarım piksel doğurmaz. */
+:root{
+  --sc-strip-w:197px; --sc-opts-w:296px; --sc-thumb-w:64px; --sc-thumb-h:86px;
+  --sc-num:20px; --sc-rm:22px; --sc-rm-ic:12px; --sc-grip-w:16px; --sc-grip-h:24px; --fs-sc-num:11px; --fs-sc-note:11px; --sc-note-line:16px;
+  --sc-add-h:34px; --sc-btn-h:32px; --sc-seg-h:28px; --sc-rot-w:30px; --sc-rot-h:28px; --sc-line:18px; --sc-line-l:20px;
+  --sc-handle:16px; --sc-handle-on:20px; --sc-handle-bw:2px; --sc-handle-bw-on:3px; --sc-outline-w:2px; --sc-loupe:92px; --sc-loupe-bw:3px; --sc-loupe-gap:18px; --sc-loupe-edge:6px; --sc-loupe-zoom:3; --sc-rm-stroke:2.2; --sc-rot-stroke:2;
+  --sc-clear-h:28px; --sc-clear-ic:16px; --sc-name-w:210px; --sc-bar-w:160px; --sc-val-w:34px; --sc-bad-ic:16px;
+}
+@media (max-width:1080px){
+  :root{--sc-strip-w:177px; --sc-opts-w:268px; --sc-thumb-w:50px; --sc-thumb-h:66px; --sc-add-h:30px; --sc-btn-h:30px; --sc-seg-h:24px; --sc-rot-h:24px; --sc-name-w:184px}
+}
+
+
+/* Markdown düzenleme görünümü (taslak 5b/ekran/secilen.html Bölüm 2) */
+:root{--md-syntax:#7c8b99; --md-caret:#0B6E64; --md-caret-w:2px; --md-line-hi:rgba(11,110,100,.055); --fmt-bg:rgba(244,248,250,.92); --md-ed-bg:rgba(255,255,255,.28); --fmt-h:40px; --fmt-btn:30px; --fmt-stroke:2; --fmt-ic:18px; --fmt-pad-x:20px; --fmt-gap:2px; --fmt-sep-h:18px; --fmt-sep-mx:6px; --md-ed-pad-y:22px; --md-ed-pad-x:26px; --md-prev-pad-t:20px; --md-prev-pad-x:24px; --md-prev-card-t:24px; --md-prev-card-x:32px; --md-prev-card-b:28px}
+[data-theme=dark]{--md-syntax:#8794a4; --md-caret:#2DD4BF; --md-line-hi:rgba(45,212,191,.08); --fmt-bg:rgba(27,29,35,.7); --md-ed-bg:rgba(255,255,255,.03)}

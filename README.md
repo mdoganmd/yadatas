@@ -1,0 +1,66 @@
+# Yadataş
+
+[English](README.en.md)
+
+<p align="center"><img src="src-tauri/icons/128x128@2x.png" alt="Yadataş logosu" width="128"></p>
+
+**Yadataş**, Windows için hafif ve sade bir PDF düzenleyicisidir. Her şey bilgisayarınızda çalışır; belgeniz hiçbir yere gönderilmez.
+
+## İndir
+
+[**Son sürümü indir (Releases)**](https://github.com/mdoganmd/yadatas/releases/latest) — Windows 10/11, 64 bit.
+
+Kurulum dosyası (`Yadatas_..._x64-setup.exe`) imzasızdır; Windows SmartScreen uyarı verirse **Ek bilgi → Yine de çalıştır** deyin. Bilgisayarınızda WebView2 yoksa kurulum onu da kurar.
+
+## Neler yapar
+
+- **Okuma:** hızlı PDF görüntüleme, sekmeler, küçük resim paneli, arama, kitap modu (karşılıklı iki sayfa), tam ekran, yazdırma, koyu ve açık tema.
+- **Düzenleme:** işaretleme (vurgu, kalem, not, metin kutusu, görsel, imza), form doldurma, metin düzenleme, kalıcı silme (karartma).
+- **Sayfa ve dosya işleri:** sayfa düzenleme, birleştirme, bölme, sıkıştırma, parola ve izinler, filigran, sayfa numarası, üst/alt bilgi.
+- **OCR:** taranmış sayfaları aranabilir yapar (Windows'un kendi tanıyıcısıyla).
+- **Tarama:** telefon fotoğraflarından, köşeleri bulunmuş ve düzeltilmiş sayfalarla tek PDF.
+- **Dönüştürücü:** Office → PDF (Word, Excel, PowerPoint; bilgisayarda Microsoft Office kuruluysa), UDF → PDF, görsel → PDF, PDF → görsel (PNG, JPEG, TIFF), PDF → Word, PDF → metin, PDF ↔ Markdown.
+- **UYAP UDF:** UDF belgelerini salt okunur olarak görüntüler ve e-imza bilgisini gösterir.
+- **Markdown:** `.md` dosyalarını okur, yan yana önizlemeyle düzenler ve kaydeder.
+
+## Ekran görüntüleri
+
+![PDF görünümü](.github/ekran-pdf.png)
+
+![İşaretle aracı açık (vurgulayıcı)](.github/ekran-isaretle.png)
+
+![Kitap modunda PDF](.github/ekran-1-pdf.png)
+
+![Markdown düzenleme](.github/ekran-2-markdown.png)
+
+![Koyu tema](.github/ekran-3-koyu.png)
+
+## Gizlilik
+
+Yadataş ağ bağlantısı kurmaz: belgeleriniz bilgisayarınızdan çıkmaz, uygulama kendiliğinden bir şey indirmez ya da göndermez. Markdown'daki web resimleri yüklenmez. Bir PDF'teki web bağlantısına tıklarsanız adres varsayılan tarayıcınızda açılır; bunu Ayarlar'dan kapatabilirsiniz. OCR ve Office → PDF de bilgisayarınızdaki Windows ve Office bileşenleriyle çalışır.
+
+## Gereksinimler
+
+- OCR için Windows'ta Türkçe ya da İngilizce OCR dil paketi kurulu olmalıdır (Ayarlar → Saat ve dil → Dil).
+- Office → PDF için Microsoft Office kurulu olmalıdır.
+
+## Kaynaktan derleme
+
+Gerekenler: Node.js (26 ile denendi), Rust (1.99), Git, Python 3 ve Visual Studio Build Tools (C++ iş yükü, `v14x` platform araç takımı).
+
+```powershell
+pwsh scripts/setup-dev.ps1        # .devtools/venv içine libclang kurar, araç takımını bulur, .cargo/config.toml yazar
+pwsh scripts/setup-mupdf-sys.ps1  # yamalı mupdf-sys'i hazırlar
+npm ci
+npm run tauri build
+```
+
+- `setup-dev.ps1` sisteme bir şey kurmaz; yalnız proje klasöründe çalışır.
+- `setup-mupdf-sys.ps1`, `mupdf-sys` 0.8.0 crate'ini yerel cargo önbelleğinden alıp sağlama toplamını denetler, `crates/mupdf-sys-patched` içine açar ve `patches/` altındaki yamaları uygular. Crate önbellekte yoksa bir kez `cargo fetch` çalıştırır (tek ağ adımı budur).
+- Kurulum dosyası `target/release/bundle/nsis/` altında oluşur.
+- İsteğe bağlı: derleme sırasında `link.exe` takılırsa `cargo` komutlarını `-j 2` ile çalıştırın.
+- Ortamda `CARGO_TARGET_DIR` tanımlıysa `.cargo/config.toml` içindeki `target-dir` ayarını geçersiz kılar; tanımlı bırakmayın.
+
+## Lisans
+
+Yadataş, [GNU AGPL-3.0](LICENSE) lisansıyla dağıtılır (kullandığı MuPDF kitaplığı AGPL olduğu için). Telif: mdoganmd. Kullanılan üçüncü taraf yazılımların lisansları [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt) dosyasındadır. Outfit yazı tipi [SIL Open Font License 1.1](src/assets/fonts/OFL.txt) ile dağıtılır.

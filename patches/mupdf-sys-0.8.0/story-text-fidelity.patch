@@ -1,0 +1,52 @@
+diff --git a/build.rs b/build.rs
+--- a/build.rs
++++ b/build.rs
+@@ -37,6 +37,8 @@ fn run() -> Result<()> {
+     println!("cargo:rerun-if-changed=wrapper/text.c");
+     println!("cargo:rerun-if-changed=wrapper/archive.c");
+     println!("cargo:rerun-if-changed=wrapper/story.c");
++    println!("cargo:rerun-if-changed=mupdf/source/html/html-layout.c");
++    println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-font-add.c");
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-write.c");
+     println!("cargo:rerun-if-changed=mupdf/source/fitz/load-jpeg.c");
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-image-rewriter.c");
+diff --git a/mupdf/source/html/html-layout.c b/mupdf/source/html/html-layout.c
+--- a/mupdf/source/html/html-layout.c
++++ b/mupdf/source/html/html-layout.c
+@@ -209,6 +209,13 @@ static const hb_feature_t small_caps_feature[1] = {
+ 	{ HB_TAG('s','m','c','p'), 1, 0, (unsigned int)-1 }
+ };
+ 
++/* ToUnicode, ligatur glifleri icin karakter dizisi yazmaz (kopyalama/arama bozulur); ligatur kapali. */
++static const hb_feature_t no_ligature_features[3] = {
++	{ HB_TAG('l','i','g','a'), 0, 0, (unsigned int)-1 },
++	{ HB_TAG('c','l','i','g'), 0, 0, (unsigned int)-1 },
++	{ HB_TAG('d','l','i','g'), 0, 0, (unsigned int)-1 }
++};
++
+ static int walk_string(string_walker *walker)
+ {
+ 	fz_context *ctx = walker->ctx;
+@@ -287,7 +294,7 @@ static int walk_string(string_walker *walker)
+ 			if (walker->small_caps)
+ 				hb_shape(hb->shaper_handle, walker->hb_buf, small_caps_feature, nelem(small_caps_feature));
+ 			else
+-				hb_shape(hb->shaper_handle, walker->hb_buf, NULL, 0);
++				hb_shape(hb->shaper_handle, walker->hb_buf, no_ligature_features, nelem(no_ligature_features));
+ 			Memento_stopLeaking();
+ 		}
+ 
+diff --git a/mupdf/source/pdf/pdf-font-add.c b/mupdf/source/pdf/pdf-font-add.c
+--- a/mupdf/source/pdf/pdf-font-add.c
++++ b/mupdf/source/pdf/pdf-font-add.c
+@@ -446,7 +446,9 @@ pdf_add_to_unicode(fz_context *ctx, pdf_document *doc, pdf_obj *fobj, fz_font *f
+ 		while (gid > 0)
+ 		{
+ 			if (gid < (FT_ULong)face->num_glyphs && face->num_glyphs > 0)
+-				table[gid] = ucs;
++				/* Ayni glif birden cok karakterle eslenirse en kucuk Unicode kalir ('-' U+002D, U+2010 degil). */
++				if (table[gid] == 0 && ucs >= 0x20)
++					table[gid] = ucs;
+ 			ucs = FT_Get_Next_Char(face, ucs, &gid);
+ 		}
+ 		fz_ft_unlock(ctx);

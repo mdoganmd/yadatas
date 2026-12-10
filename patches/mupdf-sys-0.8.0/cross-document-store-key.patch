@@ -1,0 +1,30 @@
+diff --git a/build.rs b/build.rs
+index 7ff6b91..0760f40 100644
+--- a/build.rs
++++ b/build.rs
+@@ -26,6 +26,8 @@ fn main() {
+ }
+ 
+ fn run() -> Result<()> {
++    // PDF App: cc emits rerun-if-env-changed, which turns off rebuild-on-change; rebuild when the patched file changes.
++    println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-store.c");
+     if fs::read_dir("mupdf").map_or(true, |d| d.count() == 0) {
+         Err(
+             "The `mupdf` directory is empty, did you forget to pull the submodules?\n\
+diff --git a/mupdf/source/pdf/pdf-store.c b/mupdf/source/pdf/pdf-store.c
+index 93f89b9..54935c5 100644
+--- a/mupdf/source/pdf/pdf-store.c
++++ b/mupdf/source/pdf/pdf-store.c
+@@ -52,6 +52,12 @@ pdf_drop_key(fz_context *ctx, void *key)
+ static int
+ pdf_cmp_key(fz_context *ctx, void *k0, void *k1)
+ {
++	/* PDF App patch: the store is shared by every thread, but a document is
++	 * owned by one thread. pdf_objcmp on two equal direct dicts reads the xref
++	 * of the stored key's document (stream check), racing with the owning thread
++	 * (crash in pdf_get_xref_entry_aux). Keys of different documents never match. */
++	if (pdf_get_bound_document(ctx, (pdf_obj *)k0) != pdf_get_bound_document(ctx, (pdf_obj *)k1))
++		return 1;
+ 	return pdf_objcmp(ctx, (pdf_obj *)k0, (pdf_obj *)k1);
+ }
+ 

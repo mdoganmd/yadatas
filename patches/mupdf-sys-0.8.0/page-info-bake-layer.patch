@@ -1,0 +1,86 @@
+--- a/mupdf/source/pdf/pdf-interpret.c
++++ b/mupdf/source/pdf/pdf-interpret.c
+@@ -1526,6 +1526,7 @@
+ typedef struct
+ {
+ 	fz_buffer *out;
++	fz_buffer *baked_marks;
+ 	int ocg;
+ 	int depth;
+ 	int cut_depth;
+@@ -1548,11 +1549,20 @@
+ 		if (bdc)
+ 			properties = resolve_properties(ctx, proc, csi->obj);
+ 		++filter->depth;
+-		if (!filter->cut_depth && bdc &&
+-			(filter->ocg
+-				? !strcmp(csi->name, "OC") && pdf_to_num(ctx, properties) == filter->ocg
+-				: !strcmp(csi->name, "Artifact") &&
+-					pdf_name_eq(ctx, pdf_dict_get(ctx, properties, PDF_NAME(Subtype)), PDF_NAME(Watermark))))
++		int matched = bdc && (filter->ocg
++			? !strcmp(csi->name, "OC") && pdf_to_num(ctx, properties) == filter->ocg
++			: !strcmp(csi->name, "Artifact") &&
++				pdf_name_eq(ctx, pdf_dict_get(ctx, properties, PDF_NAME(Subtype)), PDF_NAME(Watermark)));
++		if (filter->baked_marks)
++		{
++			fz_append_byte(ctx, filter->baked_marks, matched);
++			if (matched)
++			{
++				++filter->count;
++				return;
++			}
++		}
++		else if (!filter->cut_depth && matched)
+ 		{
+ 			filter->cut_depth = filter->depth;
+ 			filter->offset = fz_buffer_storage(ctx, filter->out, NULL);
+@@ -1565,6 +1575,15 @@
+ 	{
+ 		if (!filter->depth || operands)
+ 			fz_throw(ctx, FZ_ERROR_SYNTAX, "unmatched marked content");
++		if (filter->baked_marks)
++		{
++			int matched = filter->baked_marks->data[--filter->baked_marks->len];
++			if (matched)
++			{
++				--filter->depth;
++				return;
++			}
++		}
+ 		if (filter->cut_depth == filter->depth)
+ 		{
+ 			if (csi->gstate != filter->gstate || csi->in_text != filter->in_text ||
+@@ -1950,6 +1969,7 @@
+ 	pdf_processor *proc = NULL;
+ 	fz_stream *stm = NULL;
+ 	fz_buffer *out = NULL;
++	fz_buffer *baked_marks = NULL;
+ 	pdf_csi csi;
+ 	pdf_lexbuf buf;
+ 	yadatas_marked_filter filter = {0};
+@@ -1960,6 +1980,7 @@
+ 	fz_var(proc);
+ 	fz_var(stm);
+ 	fz_var(out);
++	fz_var(baked_marks);
+ 	fz_var(updated);
+ 	pdf_lexbuf_init(ctx, &buf, PDF_LEXBUF_SMALL);
+ 	pdf_init_csi(ctx, &csi, doc, &buf, NULL);
+@@ -1968,6 +1989,9 @@
+ 		out = fz_new_buffer(ctx, 1024);
+ 		filter.out = out;
+ 		filter.ocg = ocg;
++		if (rewrite == 2)
++			baked_marks = fz_new_buffer(ctx, 16);
++		filter.baked_marks = baked_marks;
+ 		proc = pdf_new_buffer_processor(ctx, out, 0, 1);
+ 		pdf_processor_push_resources(ctx, proc, res);
+ 		stm = pdf_open_contents_stream(ctx, doc, contents);
+@@ -1991,6 +2015,7 @@
+ 		pdf_drop_processor(ctx, proc);
+ 		fz_drop_stream(ctx, stm);
+ 		fz_drop_buffer(ctx, out);
++		fz_drop_buffer(ctx, baked_marks);
+ 		pdf_drop_obj(ctx, updated);
+ 		pdf_lexbuf_fin(ctx, &buf);
+ 	}
