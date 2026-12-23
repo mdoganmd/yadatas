@@ -53,6 +53,11 @@ beforeEach(() => {
   vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(900);
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  // Sayfa öğesinin dikdörtgeni 0'da: sayfa kutusu `.pages` içinde 16 px sağda olduğundan `.pages` o kadar solda durmalı.
+  const native = HTMLElement.prototype.getBoundingClientRect;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return this.matches(".pages") ? ({ left: -16, top: 0 } as DOMRect) : native.call(this);
+  });
 });
 afterEach(() => vi.restoreAllMocks());
 

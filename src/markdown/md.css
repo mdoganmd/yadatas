@@ -27,6 +27,14 @@
 .md-card code{font-family:var(--md-mono);font-size:var(--md-code-fs,13px);line-height:var(--md-code-lh,18px);padding:var(--md-code-pad-y) var(--md-code-pad-x);border-radius:var(--md-r-xs);background:var(--md-code-bg);border:var(--hairline) solid var(--md-code-border)}
 .md-card pre{margin:0 0 var(--md-p-gap);padding:var(--md-pre-pad-y) var(--md-pre-pad-x);border-radius:var(--r-sm);background:var(--md-code-bg);border:var(--hairline) solid var(--md-code-border);overflow:auto}
 .md-card pre code{padding:0;border:0;background:none;white-space:pre;color:var(--page-text)}
+/* Kopyala düğmesi (yalnız okuma görünümü): çerçeveyi sarmalayıcı taşır, düğmenin yeri kaydırılan alanın dışında kalır; uzun satır altına girmez */
+.md-code{position:relative;margin:0 0 var(--md-p-gap);padding-right:calc(var(--md-copy) + var(--sp-2));border-radius:var(--r-sm);background:var(--md-code-bg);border:var(--hairline) solid var(--md-code-border)}
+.md-card .md-code>pre{margin:0;padding-right:0;border:0;background:none}
+.md-copy{position:absolute;top:var(--sp-1);right:var(--sp-1);width:var(--md-copy);height:var(--md-copy);border-radius:var(--r-sm);display:grid;place-items:center;color:var(--page-dim);opacity:0;user-select:none}
+.md-copy .ic{width:var(--set-ic);height:var(--set-ic)}
+.md-copy:hover{background:var(--md-code-bg);color:var(--page-text)}
+.md-code:hover>.md-copy,.md-copy:focus-visible{opacity:1}
+@media (hover:none){.md-copy{opacity:1}}
 .md-card ul,.md-card ol{margin:0 0 var(--md-p-gap);padding-left:var(--md-list-ind)}
 .md-card li{margin:var(--md-li-gap) 0}
 .md-card li:has(>input[type=checkbox]){list-style:none;margin-left:calc(-1 * var(--md-list-ind))}

@@ -5,7 +5,7 @@ use crate::document::{Document, SizePt};
 use crate::drafts::Applied;
 use crate::error::CoreError;
 use crate::produce::{filter_names, is_codec_filter, is_image_stream, is_xml_metadata, WriteRequest};
-use crate::redact::{frame_lines_with, letter_in_rects, text_only_letter_in_rects, unmatched_kept};
+use crate::redact::{frame_lines_with, letter_in_rects, painted_left, text_only_letter_in_rects, unmatched_kept};
 use crate::redact_find::{fold_str, word_tokens};
 use crate::text::TextLine;
 use crate::workspace::Workspace;
@@ -778,8 +778,10 @@ fn content_lines(doc: &Document, page: u32, rotation: i32) -> Result<Vec<TextLin
     doc.page_text_with_flags(page, size, back, false, TextPageFlags::IGNORE_ACTUALTEXT).map_err(fail)
 }
 
-fn check_area_lines(lines: &[TextLine], record: &Applied) -> Result<(), CoreError> {
-    if letter_in_rects(lines, &record.rects) || text_only_letter_in_rects(lines, &record.text_only_rects) {
+fn check_area_lines(lines: &[TextLine], record: &Applied, pdf: &PdfDocument, page: i32, rotation: i32) -> Result<(), CoreError> {
+    if letter_in_rects(lines, &record.rects) || text_only_letter_in_rects(lines, &record.text_only_rects)
+        || painted_left(pdf, page, rotation.rem_euclid(360) as u16, record).map_err(fail)?.is_some()
+    {
         return Err(CoreError::RedactVerifyFailed);
     }
     Ok(())
@@ -791,7 +793,7 @@ pub(crate) fn check_areas(req: &WriteRequest, pdf: &PdfDocument, rotations: &[i3
     let doc = Document { inner: mupdf::Document::clone(pdf), pages: req.pages.len() as u32 };
     for (i, page) in req.pages.iter().enumerate() {
         if let Some(record) = areas.get(&(page.source, page.page)) {
-            check_area_lines(&content_lines(&doc, i as u32, rotations[i])?, record)?;
+            check_area_lines(&content_lines(&doc, i as u32, rotations[i])?, record, pdf, i as i32, rotations[i])?;
         }
     }
     Ok(())
@@ -808,6 +810,7 @@ pub(crate) fn check(ws: &Workspace, req: &WriteRequest, tmp: &Path, out: &PdfDoc
         return Err(CoreError::RedactVerifyFailed);
     }
     let doc = Document { inner: mupdf::Document::clone(out), pages: n_pages as u32 };
+    let painted_in = geometry.unwrap_or(out);
     let geometry = geometry.map(|pdf| Document { inner: mupdf::Document::clone(pdf), pages: n_pages as u32 });
 
     // 1, 2 ve 5: sayfa sayfa. `total`: iğnenin bütün çıktı sayfalarındaki (açıklamalar dahil) sayısı.
@@ -840,7 +843,7 @@ pub(crate) fn check(ws: &Workspace, req: &WriteRequest, tmp: &Path, out: &PdfDoc
         if !record.kept.is_empty() || !record.rects.is_empty() || !record.text_only_rects.is_empty() {
             let lines = content_lines(geometry.as_ref().unwrap_or(&doc), i as u32, rotations[i])?;
             if !areas_checked {
-                check_area_lines(&lines, record)?;
+                check_area_lines(&lines, record, painted_in, i as i32, rotations[i])?;
             }
             let missing = unmatched_kept(&lines, &record.kept);
             if !missing.is_empty() {

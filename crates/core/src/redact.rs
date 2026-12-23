@@ -128,8 +128,9 @@ pub(crate) fn unmatched_kept<'a>(lines: &[TextLine], kept: &'a [(char, QuadPt)])
     }
     kept.iter()
         .filter(|(c, quad)| {
+            let loose = loose_mark(*c, quad);
             let best = by_char.get_mut(c).and_then(|v| {
-                v.iter_mut().filter(|(q, used)| !used && deviation(quad, q) <= GLYPH_TOLERANCE).min_by(|a, b| deviation(quad, &a.0).total_cmp(&deviation(quad, &b.0)))
+                v.iter_mut().filter(|(q, used)| !used && (loose || deviation(quad, q) <= GLYPH_TOLERANCE)).min_by(|a, b| deviation(quad, &a.0).total_cmp(&deviation(quad, &b.0)))
             });
             match best {
                 Some(slot) => {
@@ -181,12 +182,22 @@ fn text_only_intersects(glyph: MRect, area: MRect) -> bool {
     glyph.x0 + dx <= area.x1 && glyph.x1 - dx >= area.x0 && glyph.y0 + dy <= area.y1 && glyph.y1 - dy >= area.y0
 }
 
+/// Sıfır genişlikli birleşen işaret (aksan, hareke, ünlü işareti). Metin çıkarma onu kendi yerine değil, önündeki harfin
+/// ucuna koyar: yeriyle karşılaştırılmaz; alanda kalıp kalmadığına çizilen yere bakan son kapı karar verir.
+fn loose_mark(c: char, q: &QuadPt) -> bool {
+    (q.ur.x - q.ul.x).hypot(q.ur.y - q.ul.y) < 1e-3
+        && matches!(c, '\u{300}'..='\u{36F}' | '\u{483}'..='\u{489}' | '\u{591}'..='\u{5C7}' | '\u{610}'..='\u{61A}'
+            | '\u{64B}'..='\u{65F}' | '\u{670}' | '\u{6D6}'..='\u{6ED}' | '\u{900}'..='\u{903}' | '\u{93A}'..='\u{957}'
+            | '\u{E31}' | '\u{E34}'..='\u{E3A}' | '\u{E47}'..='\u{E4E}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}')
+}
+
 pub(crate) fn letter_in_rects(lines: &[TextLine], rects: &[RectPt]) -> bool {
-    lines.iter().flat_map(real_glyphs).any(|(_, q)| rects.iter().any(|r| center_in(&q, r)))
+    lines.iter().flat_map(real_glyphs).filter(|(c, _)| !loose_mark(c.c, &c.quad)).any(|(_, q)| rects.iter().any(|r| center_in(&q, r)))
 }
 
 pub(crate) fn text_only_letter_in_rects(lines: &[TextLine], rects: &[RectPt]) -> bool {
-    lines.iter().flat_map(real_glyphs).any(|(_, q)| rects.iter().any(|r| text_only_hit(&q, r)))
+    lines.iter().flat_map(real_glyphs).filter(|(c, _)| !loose_mark(c.c, &c.quad)).any(|(_, q)| rects.iter().any(|r| text_only_hit(&q, r)))
 }
 
 fn removed_text(lines: &[TextLine], rect: &RectPt, text_only: bool) -> Option<String> {
@@ -207,7 +218,8 @@ fn kept_glyphs(lines: &[TextLine], record: &Applied, frame: SizePt) -> Vec<(char
         // Boşluk tutulmaz: yazı tipindeki genişliği `/W`den farklıysa süzgeç komşu boşluğu kaldırabilir.
         (!c.c.is_whitespace()
             && center_in(&c.quad, &page)
-            && !record.rects.iter().any(|r| center_in(&c.quad, r) || overlaps(bounds(&c.quad), r, EDGE_TOLERANCE))
+            // Sıfır genişlikli birleşen işaret, sahibi olan harfin yerindedir (`q`), `letter_in_rects`teki gibi.
+            && !record.rects.iter().any(|r| center_in(&q, r) || overlaps(bounds(&q), r, EDGE_TOLERANCE))
             && !record.text_only_rects.iter().any(|r| text_only_hit(&q, r)))
         .then_some((c.c, c.quad))
     }).collect()
@@ -249,6 +261,35 @@ fn check_page(copy: &Document, size: SizePt, page: u32, record: &Applied, earlie
         left.push((text.clone(), hits.len().max(folded) as u32));
     }
     Ok(left)
+}
+
+/// Kalması beklenen bir harf yok olmuş, yeni ya da kaymış harf yoksa: taslaklardan biri o harfi kısmen kaplıyor.
+/// Ret, harfe en yakın taslağı gösterir.
+fn partial_letter(before: &Document, after: &Document, size: SizePt, plan: &PagePlan, record: &Applied) -> Option<CoreError> {
+    let lines = |doc: &Document, annots| frame_lines_with(doc, size, plan.page, annots).ok().map(|x| x.0);
+    let missing = *unmatched_kept(&lines(after, !record.rects.is_empty())?, &record.kept).first()?;
+    if gained_glyph(&lines(before, false)?, &lines(after, false)?) {
+        return None;
+    }
+    let (x0, y0, x1, y1) = bounds(&missing.1);
+    let (x, y) = ((x0 + x1) / 2., (y0 + y1) / 2.);
+    let far = |r: &RectPt| (r.x - x).max(x - r.x - r.w).max(0.).hypot((r.y - y).max(y - r.y - r.h).max(0.));
+    let draft = plan.drafts.iter().min_by(|a, b| far(&a.rect).total_cmp(&far(&b.rect)))?;
+    Some(CoreError::RedactRefused { draft: draft.id, reason: RedactRefusal::PartialLetter })
+}
+
+/// Sayfa içeriğinin (açıklamalar hariç) hâlâ çizdiği ve alanda kalan bir harf varsa alanın sırası (önce `rects`, sonra
+/// `text_only_rects`). Süzgecin ve metin çıkarmanın kutularına bakmaz. `rotation`: alanların çerçevesinden sayfaya dönüş.
+pub(crate) fn painted_left(doc: &mupdf::Document, page: i32, rotation: u16, record: &Applied) -> Result<Option<(usize, bool)>, mupdf::Error> {
+    if record.rects.is_empty() && record.text_only_rects.is_empty() {
+        return Ok(None);
+    }
+    let bounds = doc.load_page(page)?.bounds()?;
+    let (w, h) = (bounds.width(), bounds.height());
+    let frame = if rotation.is_multiple_of(180) { SizePt { width: w, height: h } } else { SizePt { width: h, height: w } };
+    let areas: Vec<MRect> = record.rects.iter().chain(&record.text_only_rects)
+        .map(|r| rotate_rect(*r, frame, rotation)).map(|d| MRect::new(d.x, d.y, d.x + d.w, d.y + d.h)).collect();
+    PdfDocument::try_from(doc.clone())?.painted_glyph_in(page, &areas)
 }
 
 fn terminal_field(doc: &PdfDocument, widget: i32) -> R<i32> {
@@ -1123,11 +1164,23 @@ impl Workspace {
             for (plan, page) in list.iter().zip(&mut out.pages) {
                 let size = src.sizes[plan.page as usize];
                 let earlier = self.applied.iter().find(|a| a.page == (s, plan.page)).map(|a| a.removed.clone()).unwrap_or_default();
-                page.record.left = check_page(&copy.doc, size, plan.page, &page.record, &earlier).map_err(|_| CoreError::RedactFailed(plan.index))?;
+                page.record.left = check_page(&copy.doc, size, plan.page, &page.record, &earlier)
+                    .map_err(|_| partial_letter(&src.doc, &copy.doc, size, plan, &page.record).unwrap_or(CoreError::RedactFailed(plan.index)))?;
                 // Yalnız sayfa içeriği; `src` bu turdan önceki hâldir (önceki Sil'ler dahil).
                 let content = |doc: &Document| frame_lines_with(doc, size, plan.page, false).map(|x| x.0).map_err(|_| CoreError::RedactFailed(plan.index));
                 if gained_glyph(&content(&src.doc)?, &content(&copy.doc)?) {
                     return Err(CoreError::RedactFailed(plan.index));
+                }
+                // Bağımsız son kapı: yorumlayıcının çizdiği harflerden biri hâlâ alanda mı?
+                let left = painted_left(&copy.doc.inner, plan.page as i32, page.rotation, &page.record).map_err(|_| CoreError::RedactFailed(plan.index))?;
+                if let Some((at, near)) = left {
+                    if !near {
+                        return Err(CoreError::RedactUnsupportedContent(plan.index));
+                    }
+                    let text_only = at >= page.record.rects.len();
+                    let nth = if text_only { at - page.record.rects.len() } else { at };
+                    let draft = plan.drafts.iter().filter(|d| (d.fill == Fill::TextOnly) == text_only).nth(nth);
+                    return Err(draft.map_or(CoreError::RedactFailed(plan.index), |d| CoreError::RedactRefused { draft: d.id, reason: RedactRefusal::PartialLetter }));
                 }
             }
             // Bekleyen eklemesi olan sayfanın silinmiş kopyadaki dosya açıklamaları: okunamazsa bayat ekleme taşımak yerine Sil başarısız olur.

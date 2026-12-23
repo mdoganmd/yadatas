@@ -109,6 +109,45 @@ describe("Viewer", () => {
     expect(v.props.onZoom).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["mid document", 1000],
+    ["top of the document", 0],
+  ] as const)("restores the exact scroll position when the fit ends: %s", async (_n, start) => {
+    const { v, fit, unfit } = await fitted(start);
+    await fit(); await unfit();
+    expect(v.box.scrollTop).toBe(start);
+  });
+
+  it("keeps the spot the user scrolled to while fitted", async () => {
+    const { v, fit, unfit } = await fitted(1000);
+    await fit();
+    scrollTo(v.box, 3000);
+    await unfit();
+    expect(v.box.scrollTop).toBeGreaterThan(3000);
+  });
+
+  it("keeps the zoom the user chose while fitted", async () => {
+    const { v, fit, unfit } = await fitted(1000);
+    await fit();
+    v.rerender(<Viewer {...v.props} fitWidth zoom={0.5} />); await flush();
+    await unfit(0.5);
+    expect(v.box.querySelector<HTMLElement>(".page")!.style.width).toBe(`${pg(0.5).w}px`);
+    expect(v.box.scrollTop).not.toBe(1000);
+  });
+
+  async function fitted(start: number) {
+    const nativeRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.matches(".area") ? { width: 700 } as DOMRect : nativeRect.call(this);
+    });
+    const v = mount({ doc: doc(10) });
+    await flush();
+    scrollTo(v.box, start);
+    const fit = async () => { v.rerender(<Viewer {...v.props} fitWidth />); await flush(); expect(Number.parseFloat(v.box.querySelector<HTMLElement>(".page")!.style.width)).toBeLessThan(pg(1).w); };
+    const unfit = async (zoom = 1) => { v.rerender(<Viewer {...v.props} fitWidth={false} zoom={zoom} />); await flush(); };
+    return { v, fit, unfit };
+  }
+
   describe("floating toolbar space", () => {
     type Overrides = Partial<Parameters<typeof Viewer>[0]>;
     function withToolbar(visible: boolean, initial: Overrides = {}) {

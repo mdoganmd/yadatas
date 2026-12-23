@@ -60,6 +60,17 @@ export function pageLeft(box: PageBox, contentW: number, dpr: number): number {
   return box.dx === undefined ? Math.round(((contentW - box.width) / 2) * dpr) / dpr : (Math.round((contentW / 2) * dpr) + Math.round(box.dx * dpr)) / dpr; // eksen ve dx ayrı yuvarlanır: çift sayfa dikişi kaymaz
 }
 
+/** `.pages` koordinatındaki (x, y) noktasının sayfası: en yakın satır, satırda yatayda en yakın sayfa (boşluk ve kenar boşlukları kenetlenir). */
+export function pageAt(boxes: PageBox[], contentW: number, dpr: number, x: number, y: number): number {
+  const away = (v: number, lo: number, size: number) => Math.max(lo - v, 0, v - lo - size);
+  let best = 0, by = Infinity, bx = Infinity;
+  for (const b of boxes) {
+    const dy = away(y, b.rowTop, b.rowH), dx = away(x, pageLeft(b, contentW, dpr), b.width);
+    if (dy < by || (dy === by && dx < bx)) { best = b.index; by = dy; bx = dx; }
+  }
+  return best;
+}
+
 export function totalHeight(boxes: PageBox[]): number {
   const l = boxes[boxes.length - 1];
   return l ? l.rowTop + l.rowH : 0;

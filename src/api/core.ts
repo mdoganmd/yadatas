@@ -160,7 +160,7 @@ const CODES: readonly string[] = [
   "internal",
 ];
 
-const REDACT_REFUSALS = ["noText", "imageText", "clipText", "unreachableText"] as const;
+const REDACT_REFUSALS = ["noText", "imageText", "clipText", "unreachableText", "partialLetter"] as const;
 export type RedactRefusal = (typeof REDACT_REFUSALS)[number];
 const EDIT_REFUSALS = [
   "noText", "skewed", "unreadable", "sizeOutOfRange", "complexScript", "clipText", "inField",

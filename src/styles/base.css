@@ -1169,8 +1169,7 @@ select option{background:var(--select-option-bg);color:var(--text)}
 
 /* Filigran ve sayfa bilgisi sağ paneli */
 .stage.pi-open{--sheet-w:var(--pi-width)}
-.stage.pi-open .canvas{right:var(--inset-r);padding-right:0}
-.pi-panel{gap:0;padding:0;overflow:hidden;background:var(--glass-strong);--pi-row-live:var(--pi-row);--pi-gap-live:var(--dlg-gap-row);--pi-roomy-live:var(--dlg-gap-body);--pi-grid-live:var(--pi-grid-cell)}
+.pi-panel{gap:0;padding:0;overflow:hidden;background:var(--glass-panel);--pi-row-live:var(--pi-row);--pi-gap-live:var(--dlg-gap-row);--pi-roomy-live:var(--dlg-gap-body);--pi-grid-live:var(--pi-grid-cell)}
 .pi-head{flex:none;padding:var(--dlg-pad) var(--dlg-pad) var(--dlg-gap-title)}
 .pi-head h2{line-height:var(--pi-title-line)}
 .pi-head .ib{margin-right:calc(-1 * var(--pi-tight-gap))}

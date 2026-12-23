@@ -854,6 +854,19 @@ impl PdfDocument {
             .collect())
     }
 
+    /// The first area (0 based) holding the centre of a glyph the page content still paints (for a glyph spread wider
+    /// than 3 em: touching its painted box). Areas are in MuPDF page space. The flag is false when the glyph's own box
+    /// is nowhere near the area (or it is drawn in a soft mask), so a wider area would not help.
+    pub fn painted_glyph_in(&self, page: i32, areas: &[crate::Rect]) -> Result<Option<(usize, bool)>, Error> {
+        let areas: Vec<fz_rect> = areas.iter().map(|r| (*r).into()).collect();
+        if areas.is_empty() {
+            return Ok(None);
+        }
+        let n = c_int::try_from(areas.len())?;
+        let hit = unsafe { ffi_try!(mupdf_pdf_painted_glyph_in(context(), self.inner, page, areas.as_ptr(), n)) }?;
+        Ok((hit != 0).then(|| (hit.unsigned_abs() as usize - 1, hit > 0)))
+    }
+
     /// Content outside the cases the redaction filter supports, counted since the previous call on this thread.
     /// A redaction that counts any is refused.
     pub fn take_redact_anomalies(&self) -> Result<i32, Error> {

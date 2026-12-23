@@ -142,7 +142,7 @@ $checks = @{
         'fz_drop_buffer(ctx, buf)', 'fz_var(buffer);', 'fz_var(image);',
         'mupdf_pdf_filter_yadatas_marked_contents', 'mupdf_pdf_load_page_info_image',
         'check_page_info_jpeg_header', 'mupdf_pdf_measure_document', 'mupdf_pdf_open_document_from_shared',
-        'mupdf_jpeg_decodes_cleanly', 'mupdf_jpeg_validation_largest_allocation', 'mupdf_pdf_redact_anomalies_take')
+        'mupdf_jpeg_decodes_cleanly', 'mupdf_jpeg_validation_largest_allocation', 'mupdf_pdf_redact_anomalies_take', 'mupdf_pdf_painted_glyph_in')
     'wrapper/writer.c'             = 'mupdf_document_writer_close'
     'wrapper/text.c'               = 'mupdf_show_string'
     'wrapper/archive.c'            = 'mupdf_read_archive_entry'
@@ -174,7 +174,7 @@ $checks = @{
         'p->gstate->leading); /* yadatas: '' */', 'p->gstate->leading); /* yadatas: " */', 'adjust = tz != 0 ? adjust / tz : 0;',
         'p->sent_tm = p->seg_end_tm;', '&& gstate->td_sent)', 'if (det != 0)',
         'gstate = send_text_state(ctx, p);', 'inherited_gstate = p->gstate;', 'pdf_redact_anomalies_take(fz_context *ctx)',
-        'proc->free_stray_q = !inherited_gstate;', 'note_gsave_in_text(p);', 'note_text_show(p);', 'proc->super.op_EOD = pdf_filter_EOD;', 'A form Do is supported outside text objects only.')
+        'proc->free_stray_q = !inherited_gstate;', 'note_gsave_in_text(p);', 'note_text_show(p);', 'proc->super.op_EOD = pdf_filter_EOD;', 'A form Do is supported outside text objects only.', 'glyph_ink_box(ctx, fontdesc->font, p->tos.gid, &ink)', 'p->base_removed = remove;', 'on_removed_base(p, at, painted, fontdesc->wmode)')
     'mupdf/source/pdf/pdf-op-run.c' = @('int n, const fz_rect *areas', '!probe && (fx1-fx0 > 1', '(probe && !probe->hit)))', 'probe->depth--;')
     'mupdf/source/fitz/output-docx.c' = @('fz_new_buffer_from_image_as_png', 'fz_var(type);', 'sqrtf(ctm.a * ctm.a', 'image_as_png_with_mask', 'image_transformed', 'hypotf(ctm.a, ctm.b)', 'fz_write_pixmap_as_jpeg(ctx, out, pix, 90, 0)')
     'mupdf/thirdparty/extract/src/docx.c' = @('<a:ext cx=\"%i\"', '(11906 - 2 * 1440) * 635.0', 'resim gibi paragraf olmayan ogeler atlanir')

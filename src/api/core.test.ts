@@ -341,7 +341,7 @@ it("redaction errors carry the 1-based page", async () => {
   invokeMock.mockRejectedValueOnce({ code: "redact_failed", page: 4 });
   await expect(erase(1)).rejects.toMatchObject({ code: "redact_failed", page: 4 });
 });
-it.each(["unreachableText", "imageText"])("carries the %s redaction refusal reason and draft id", async (reason) => {
+it.each(["unreachableText", "imageText", "partialLetter"])("carries the %s redaction refusal reason and draft id", async (reason) => {
   invokeMock.mockRejectedValueOnce({ code: "redact_refused", draft: 42, reason });
   await expect(erase(1)).rejects.toMatchObject({ code: "redact_refused", draft: 42, reason });
 });

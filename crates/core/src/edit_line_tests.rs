@@ -1239,3 +1239,31 @@ fn edit_100_pages_timing() {
         start.elapsed().as_secs_f64() * 1000.
     );
 }
+
+/// Sayfanın başka yerindeki alışılmadık genişlikli yazı tipi düzeltmeyi engellemez.
+#[test]
+fn correction_beside_negative_width_font_keeps_it() {
+    let files = EditFiles::new("correction-negative-width");
+    let path = files.pdf("BT /F1 12 Tf 60 140 Td (Eski satir) Tj /F2 12 Tf 0 -40 Td (Diger) Tj ET");
+    let pdf = PdfDocument::open(path.to_str().unwrap()).unwrap();
+    let mut fonts = pdf.find_page(0).unwrap().get_dict_inheritable("Resources").unwrap().unwrap().get_dict("Font").unwrap().unwrap();
+    let mut widths = pdf.new_array().unwrap();
+    for _ in 32..127 {
+        widths.array_push(pdf.new_int(-500).unwrap()).unwrap();
+    }
+    let mut font = pdf.new_dict().unwrap();
+    for (key, value) in [("Type", "Font"), ("Subtype", "Type1"), ("BaseFont", "Helvetica")] {
+        font.dict_put(key, pdf.new_name(value).unwrap()).unwrap();
+    }
+    font.dict_put("FirstChar", pdf.new_int(32).unwrap()).unwrap();
+    font.dict_put("LastChar", pdf.new_int(126).unwrap()).unwrap();
+    font.dict_put("Widths", widths).unwrap();
+    fonts.dict_put("F2", font).unwrap();
+    let out = files.0.join("output.pdf");
+    pdf.save(out.to_str().unwrap()).unwrap();
+    let mut ws = Workspace::open(out, None).unwrap();
+    let edit = replacement(&ws, 0, "Eski satir", "Yeni");
+    ws.edit_line(0, edit).unwrap();
+    let text: String = ws.page_text(0).unwrap().iter().flat_map(|l| &l.chars).map(|c| c.c).collect();
+    assert!(!text.contains("Eski") && text.contains("Diger"), "{text}");
+}

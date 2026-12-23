@@ -39,7 +39,7 @@ The installer (`Yadatas_..._x64-setup.exe`) is unsigned. If Windows SmartScreen 
 
 ## Privacy
 
-Yadataş makes no network connections: your documents never leave your computer, and the app does not download or send anything on its own. Web images in Markdown are not loaded. If you click a web link in a PDF, the address opens in your default browser; you can turn this off in Settings. OCR and Office → PDF also use the Windows and Office components already on your computer.
+Yadataş never sends your documents anywhere and makes no connections of its own. The Windows component that draws the interface (Microsoft WebView2) may connect to Microsoft on its own. Web images in Markdown are not loaded. If you click a web link in a PDF, the address opens in your default browser; you can turn this off in Settings. OCR and Office → PDF also use the Windows and Office components already on your computer.
 
 ## Requirements
 

@@ -1839,6 +1839,7 @@ fn redaction_refusal_serializes_draft_and_reason() {
         (RedactRefusal::ImageText, "imageText"),
         (RedactRefusal::ClipText, "clipText"),
         (RedactRefusal::UnreachableText, "unreachableText"),
+        (RedactRefusal::PartialLetter, "partialLetter"),
     ] {
         let dto = ErrorDto::from(CoreError::RedactRefused { draft: DraftId(42), reason });
         assert_eq!(serde_json::to_value(dto).unwrap(), serde_json::json!({

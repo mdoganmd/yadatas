@@ -28,7 +28,7 @@ const ERROR_TEXT: readonly string[] = ["not_found", "needs_password", "wrong_pas
 /** Hata kodu → kullanıcı metni; bilinmeyenler "beklenmeyen hata". */
 export const redactionErrorMessage = (e: unknown): string | undefined => {
   if (!(e instanceof CoreError)) return;
-  if (e.code === "redact_refused" && (e.reason === "noText" || e.reason === "imageText" || e.reason === "clipText" || e.reason === "unreachableText")) return t(`redact.refused.${e.reason}`);
+  if (e.code === "redact_refused" && (e.reason === "noText" || e.reason === "imageText" || e.reason === "clipText" || e.reason === "unreachableText" || e.reason === "partialLetter")) return t(`redact.refused.${e.reason}`);
   if (e.code === "redact_failed" && e.page !== undefined) return t("redact.eraseFailed", { page: e.page });
   if (e.code === "redact_unsupported_content" && e.page !== undefined) return t("redact.unsupportedContent", { page: e.page });
   if (e.code === "redact_unsupported_image") return t("redact.unsupportedImage");

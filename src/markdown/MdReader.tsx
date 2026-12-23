@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { mdResolveLink, openExternal } from "../api/core";
 import { t } from "../i18n";
+import { Icon } from "../icons/Icon";
 import type { Tab } from "../tabs/tabs";
 import "./md.css";
 import { findRanges } from "./mdFind";
@@ -30,10 +32,10 @@ function failedNote(img: HTMLImageElement): HTMLElement {
 }
 
 /** `preview`: düzenleme görünümünün canlı önizlemesi (İçindekiler yok, boyuta göre gecikmeli yenileme, ayrı kaydırma belleği); `focusHeading`: kaydırılacak başlığın sırası. */
-export function MdReader({ tab, onOpenLink, preview = false, focusHeading = null, query = "", current = 0, onTotal }: {
+export function MdReader({ tab, onOpenLink, preview = false, focusHeading = null, query = "", current = 0, onTotal, onError }: {
   tab: Pick<Tab, "id" | "path" | "md">; onOpenLink(path: string): void; preview?: boolean; focusHeading?: number | null;
   /** Arama: yalnız kartın metin düğümlerinde aranır (İçindekiler hariç); `current` 0'dan başlar, `onTotal` eşleşme sayısını bildirir. */
-  query?: string; current?: number; onTotal?(n: number): void;
+  query?: string; current?: number; onTotal?(n: number): void; onError?(): void;
 }) {
   const md = tab.md!;
   const memoId = preview ? -tab.id : tab.id;
@@ -46,6 +48,7 @@ export function MdReader({ tab, onOpenLink, preview = false, focusHeading = null
   const raf = useRef(0);
   const failed = useRef(new Set<string>()); // yüklenemeyen resim adresleri: yeni HTML'de de nota çevrilir, karttaki blokla eşit kalsın
   const [active, setActive] = useState<string | null>(null);
+  const [blocks, setBlocks] = useState<HTMLElement[]>([]); // kopyala düğmesi takılan kod blokları (yalnız okuma görünümü)
   const toc = preview ? undefined : s?.headings;
 
   const go = useCallback((id: string) => {
@@ -92,11 +95,19 @@ export function MdReader({ tab, onOpenLink, preview = false, focusHeading = null
         if (failed.current.has(src)) img.replaceWith(failedNote(img));
         else img.addEventListener("error", () => { failed.current.add(src); img.replaceWith(failedNote(img)); }, { once: true });
       });
+      if (!preview) next.querySelectorAll("pre").forEach((pre) => {
+        const box = document.createElement("div");
+        box.className = "md-code"; pre.replaceWith(box); box.append(pre);
+      });
       heads.current.forEach((h) => h.removeAttribute("tabindex")); // go()'nun izi; kalırsa başlık "değişmiş" sayılır
       // Okuma görünümü toptan değiştirir: aramanın canlı Range'leri tek tek silmede her adımda güncellenir, saniyeler sürer.
       if (preview) patchChildren(c, next); else c.replaceChildren(next);
     }
     heads.current = [...c.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6")];
+    if (!preview) {
+      const found = [...c.querySelectorAll<HTMLElement>(".md-code")];
+      setBlocks((old) => (found.length || old.length ? found : old));
+    }
     if (host.current) host.current.scrollTop = scrollMemo.get(memoId) ?? 0;
     placed.current = true;
     mark();
@@ -172,6 +183,10 @@ export function MdReader({ tab, onOpenLink, preview = false, focusHeading = null
     else if (/^(https?:|mailto:)/i.test(href)) void openExternal(href);
     else if (href) void mdResolveLink(tab.path, href).then((p) => { if (p) onOpenLink(p); }, () => {});
   };
+  const copy = (box: HTMLElement) => {
+    const pre = box.querySelector("pre")!, text = (pre.querySelector("code") ?? pre).textContent ?? "";
+    navigator.clipboard.writeText(text.replace(/\n$/, "")).catch(() => onError?.());
+  };
   const inLink = (e: React.SyntheticEvent) => e.target instanceof Element && !!e.target.closest("a");
 
   return (
@@ -179,6 +194,7 @@ export function MdReader({ tab, onOpenLink, preview = false, focusHeading = null
       <div className={`md-wrap${toc && toc.length > 0 ? " has-toc" : ""}`} ref={wrap}>
         {toc && <MdToc headings={toc} active={active} onGo={go} />}
         <article className="md-card" ref={card} onClick={onLink} onAuxClick={onLink} onContextMenu={(e) => { if (inLink(e)) e.preventDefault(); }} onDragStart={(e) => { if (inLink(e)) e.preventDefault(); }} />
+        {blocks.map((b, i) => createPortal(<button type="button" className="md-copy" aria-label={t("md.copyCode")} title={t("md.copyCode")} onClick={() => copy(b)}><Icon name="copy" /></button>, b, String(i)))}
       </div>
     </div>
   );

@@ -9,6 +9,8 @@ pub enum RedactRefusal {
     ImageText,
     ClipText,
     UnreachableText,
+    /// Alan bir harfin yalnız bir kısmını kaplıyor: harf silinir ama denetim onu yerinde kalmalı sayar.
+    PartialLetter,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

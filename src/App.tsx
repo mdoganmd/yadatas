@@ -377,11 +377,9 @@ function WindowApp({ settings, setSettingsState }: {
   const liveZoomRef = useRef(liveZoom);
   liveZoomRef.current = liveZoom;
   const closePageInfo = useCallback(() => {
-    const a = activeTab(get());
-    if (pageInfoOpen && a?.kind === "doc") {
-      const shown = Math.min(liveZoomRef.current ?? a.zoom, zoomLimit);
-      if (shown !== a.zoom) dispatch({ type: "zoom", tabId: a.id, zoom: shown, limit: zoomLimit });
-    }
+    // Sekme zoom'u sığdırılmaz, kapanınca kendiliğinden döner; yalnız süren Ctrl+tekerlek hareketi kullanıcınındır ve kaydedilir.
+    const a = activeTab(get()), live = liveZoomRef.current;
+    if (pageInfoOpen && a?.kind === "doc" && live !== null) dispatch({ type: "zoom", tabId: a.id, zoom: live, limit: zoomLimit });
     setPageInfoOpen(false);
     setFit(null);
   }, [dispatch, get, pageInfoOpen, zoomLimit]);
@@ -1685,7 +1683,7 @@ function WindowApp({ settings, setSettingsState }: {
               if (row) void recoverRow(row, { id: tab.id, password: pw, originalPath: tab.recoveryOriginal });
             }} onCancel={() => closeTab(tab.id)} />
           ) : tab?.kind === "md" ? (
-            tab.md?.mode === "edit" ? <Suspense fallback={null}><MdEditor key={tab.id} tab={tab} apiRef={mdApi} onHistoryChange={setMdHist} query={mdQuery} onFind={(r) => { setMdTotal(r.total); setFind({ current: Math.max(0, r.current - 1) }); }} onChange={(text, prevText) => { if (mdEditorStale(prevText, get().tabs.find((x) => x.id === tab.id))) dispatch({ type: "mdConflict", tabId: tab.id, on: true }); /* yeniden yükleme editöre ulaşmadan yazıldı: Kaydet sorar */ dispatch({ type: "mdEdited", tabId: tab.id, text }); }} onOpenLink={(p) => void openFile(p)} /></Suspense> : <MdReader key={tab.id} tab={tab} onOpenLink={(p) => void openFile(p)} query={mdQuery} current={current} onTotal={setMdTotal} />
+            tab.md?.mode === "edit" ? <Suspense fallback={null}><MdEditor key={tab.id} tab={tab} apiRef={mdApi} onHistoryChange={setMdHist} query={mdQuery} onFind={(r) => { setMdTotal(r.total); setFind({ current: Math.max(0, r.current - 1) }); }} onChange={(text, prevText) => { if (mdEditorStale(prevText, get().tabs.find((x) => x.id === tab.id))) dispatch({ type: "mdConflict", tabId: tab.id, on: true }); /* yeniden yükleme editöre ulaşmadan yazıldı: Kaydet sorar */ dispatch({ type: "mdEdited", tabId: tab.id, text }); }} onOpenLink={(p) => void openFile(p)} /></Suspense> : <MdReader key={tab.id} tab={tab} onOpenLink={(p) => void openFile(p)} query={mdQuery} current={current} onTotal={setMdTotal} onError={() => setNotice(t("error.internal"), ERR)} />
           ) : tab && tab.kind !== "home" ? (
             <div className="canvas" />
           ) : (

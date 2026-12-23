@@ -45,9 +45,17 @@ function range(lines: TextLine[], a: CharPos, b: CharPos): Selection {
   return { quads, text: parts.join("\n"), start, end };
 }
 
-// Tek sayfa: sayfa dışına sürüklense de en yakın karaktere kenetlenir.
-export function selectRange(lines: TextLine[], from: Point, to: Point): Selection {
-  const a = nearest(lines, from), b = nearest(lines, to);
+// Seçim ucu: sayfada bir nokta ya da sayfanın başı/sonu (seçim birkaç sayfaya yayılınca).
+export type End = Point | "start" | "end";
+const posOf = (lines: TextLine[], e: End): CharPos | null => {
+  if (typeof e !== "string") return nearest(lines, e);
+  const i = e === "start" ? lines.findIndex((l) => l.chars.length) : lines.reduce((m, l, k) => (l.chars.length ? k : m), -1);
+  return i < 0 ? null : { line: i, ch: e === "start" ? 0 : lines[i].chars.length - 1 };
+};
+
+// Tek sayfanın seçimi: nokta sayfa dışındaysa en yakın karaktere kenetlenir.
+export function selectRange(lines: TextLine[], from: End, to: End): Selection {
+  const a = posOf(lines, from), b = posOf(lines, to);
   if (!a || !b) return { quads: [], text: "", start: { line: 0, ch: 0 }, end: { line: 0, ch: 0 } };
   return range(lines, a, b);
 }

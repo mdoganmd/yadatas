@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { addImage, addImageBytes, CoreError, saveSignature, saveSignatureFromPath, type ApplyMarkResult, type PointPt, type Rgb, applyMark, type MarkOp, type DocInfo, type SetFieldResult, type MarkupKind, type PageBitmap, type PageLink, pageLinks, pageText, type TextLine, renderPage, reportFirstPaint, type SearchHit, setGeneration } from "../api/core";
 import { currentLang, t } from "../i18n";
 import { baseKey, CACHE_BUDGET_BYTES, LruCache, pageKey } from "./cache";
-import { epochOf, registerFlush, withEdit } from "./editEpoch";
+import { epochOf, registerFlush, trackEdit, withEdit } from "./editEpoch";
 import { HIGHLIGHT_COLORS, LINE_COLORS } from "../marks/ColorDots";
 import { colorAt, fitRect, HIGHLIGHT_RGB, initialMarkState, inkSpec, isDrawing, SIGNATURE_HEIGHT_PT, SIGNATURE_WIDTH_PT, type MarkState } from "../marks/marks";
 import { open as pickFile } from "@tauri-apps/plugin-dialog";
@@ -21,10 +21,10 @@ import { errorMessage } from "../tools/output";
 import { imageErrorText, SignatureDialog, type SigPick } from "../marks/SignatureDialog";
 import { useObjects } from "../marks/useObjects";
 import { SelectionCard } from "../marks/SelectionCard";
-import { selectionBox, selectRange, wordAt, type Point, type Selection } from "../marks/textSelect";
+import { selectionBox, selectRange, wordAt, type End, type Point, type Selection } from "../marks/textSelect";
 import { firstPaint } from "./firstPaint";
 import { bookRows, rowAlign } from "./book";
-import { type Anchor, anchorAt, contentWidth, currentPage as pageAtCenter, type JumpTarget, layoutBook, layoutPages, type LayoutAt, PAGE_GAP_PX, pageGapDevicePx, pageLeft, PT_TO_PX, scrollTopFor, totalHeight, viewPosAt, type ViewPos, visibleRange, zoomTarget } from "./layout";
+import { type Anchor, anchorAt, contentWidth, currentPage as pageAtCenter, type JumpTarget, layoutBook, layoutPages, type LayoutAt, PAGE_GAP_PX, pageAt, pageGapDevicePx, pageLeft, PT_TO_PX, scrollTopFor, totalHeight, viewPosAt, type ViewPos, visibleRange, zoomTarget } from "./layout";
 import { PageCanvas, type HitMark } from "./PageCanvas";
 import { COARSE_FACTOR, planRequests } from "./plan";
 import { runLimited, VIEW_INFLIGHT } from "./queue";
@@ -36,6 +36,13 @@ const NO_MARKS: HitMark[] = [];
 const NO_DRAFTS: DraftView[] = [];
 const NO_LINKS: PageLink[] = [];
 const EDIT_STATUS_PULSE_MS = 600;
+// Seçim sürüklerken kenardan kaydırma: bölge genişliği ve karedeki en büyük adım (px).
+const EDGE_PX = 48, EDGE_MAX_STEP = 40, EDGE_FRAME_MS = 1000 / 60, EDGE_MAX_DT = 50; // adım 60 Hz karesine göredir
+const EDGE_ARM_DRIFT_PX = 12, EDGE_ARM_NEAR_PX = 4; // bölgenin içinde başlayan sürüklemede kenara yönelme eşikleri
+const TEXT_CACHE_PAGES = 200; // yoğun sayfada sayfa başına ~1 MB
+interface SelPage { page: number; key: string; s: Selection }
+// `pages`: sayfa sırasında, yalnız seçili metni olanlar; `release`: imlecin bırakıldığı sayfa; `ready`: aralıktaki bütün sayfaların metni geldi.
+interface TextSel { pages: SelPage[]; release: number; ready: boolean; dragging: boolean; failed?: boolean }
 const NOOP = () => {}; // araç çubuğu açıkken bağlantılar izlenmez (§5.1a)
 const EditTextLayer = lazy(() => import("../textedit/EditTextLayer").then((m) => ({ default: m.EditTextLayer })));
 // Ctrl+tekerlek: son olaydan bu kadar sonra yakınlaştırma uygulanır. FLIP geçişinin sigortası: süre belirteci (--dur-zoom) okunamazsa bu kadar, üstüne pay.
@@ -139,8 +146,8 @@ export function Viewer({ doc, bitmapCache, zoom: requestedZoom, fitWidth = false
   const renderKeyOf = (i: number) => doc.renderKeys[i];
   const boxesRef = useRef(boxes);
   boxesRef.current = boxes;
-  const live = useRef({ zoom, fitLimit, contentW, onZoom, onLiveZoom, pages: doc.pages, dpr, areaW, book, coverAlone, bookGap });
-  live.current = { zoom, fitLimit, contentW, onZoom, onLiveZoom, pages: doc.pages, dpr, areaW, book, coverAlone, bookGap };
+  const live = useRef({ zoom, fitLimit, contentW, onZoom, onLiveZoom, pages: doc.pages, keys: doc.keys, dpr, areaW, book, coverAlone, bookGap });
+  live.current = { zoom, fitLimit, contentW, onZoom, onLiveZoom, pages: doc.pages, keys: doc.keys, dpr, areaW, book, coverAlone, bookGap };
   const committed = useRef({ boxes, contentW }); // son işlenen düzen; yakınlaştırma efekti eski düzeni buradan okur
   const drawn = useRef(new Set<string>()); // ekranda görüntüsü olan sayfalar (belge:sayfa)
   const anchorPage = useRef<number | undefined>(undefined); // son yakınlaştırmanın demir sayfası: net istekte ilk sıra
@@ -207,6 +214,9 @@ export function Viewer({ doc, bitmapCache, zoom: requestedZoom, fitWidth = false
 
   useEffect(() => () => { void setGeneration(doc.docId, ++generation).catch(() => {}); }, [doc.docId]);
 
+  // Sığdırmadan önceki yer; `at` sığdırmanın bıraktığı kaydırma (kullanıcı kaydırdı mı).
+  const unfit = useRef<{ zoom: number; top: number; left: number; space: number; at: number } | null>(null);
+
   // Yakınlaştırma değişince demir noktası yerinde kalır: tuş/düğme/alan için görünüm merkezi, Ctrl+tekerlek için imleç.
   useLayoutEffect(() => {
     const e = el.current, old = prevZoom.current;
@@ -218,7 +228,15 @@ export function Viewer({ doc, bitmapCache, zoom: requestedZoom, fitWidth = false
     targetMemo.current = null;
     pendingAnchor.current = null;
     anchorPage.current = t.anchor.page;
+    const before = scrollPos.current, u = unfit.current;
+    // 4 px: araç çubuğu boşluğu ölçümü kaydırmayı birkaç px oynatabilir.
+    const still = u !== null && u.zoom === requestedZoom && Math.abs(before.top - u.at) <= 4;
     scrollTo(t.top, t.left);
+    if (zoom === requestedZoom) { // sığdırma bitti (ya da kullanıcı yakınlaştırdı)
+      if (still) scrollTo(u.top + topSpace.current - u.space, u.left);
+      unfit.current = null;
+    } else if (old === requestedZoom) unfit.current = { zoom: requestedZoom, top: before.top, left: before.left, space: topSpace.current, at: scrollPos.current.top };
+    else unfit.current = still ? { ...u, at: scrollPos.current.top } : null;
     hadOverflow.current = contentW > areaW; // aşağıdaki "ilk taşmada ortala" efekti demiri bozmasın
     const p = pagesRef.current;
     endFlip();
@@ -523,14 +541,18 @@ export function Viewer({ doc, bitmapCache, zoom: requestedZoom, fitWidth = false
       }).catch(() => {});
     }
   }, [doc, from, to, range.first, range.last]);
-  // Metin seçimi (tek sayfa): sürükleme, çift tık, Ctrl+C, Esc, seçim kartı.
-  const [sel, setSel] = useState<{ page: number; key: string; s: Selection; dragging: boolean } | null>(null);
+  // Metin seçimi (sayfalar arası): sürükleme, çift tık, Ctrl+C, Esc, seçim kartı.
+  const [sel, setSel] = useState<TextSel | null>(null);
   const [selColor, setSelColor] = useState(HIGHLIGHT_COLORS.length - 1); // varsayılan sarı
   const texts = useRef(new Map<string, Promise<TextLine[]>>());
   const textOf = (i: number) => {
     const k = baseKey(keyOf(i)); // metin düzeni eklemelerden bağımsız
     let p = texts.current.get(k);
-    if (!p) { p = pageText(doc.docId, i); texts.current.set(k, p); p.catch(() => texts.current.delete(k)); }
+    if (!p) {
+      p = pageText(doc.docId, i); texts.current.set(k, p); p.catch(() => texts.current.delete(k));
+      // shortcut: en eski sayfa atılır (LRU değil); yeniden okumak ucuz. Sık yeniden okuma görülürse LruCache'e geçilir.
+      if (texts.current.size > TEXT_CACHE_PAGES) texts.current.delete(texts.current.keys().next().value!);
+    }
     return p;
   };
   const ptAt = (pageEl: Element, i: number, ev: { clientX: number; clientY: number }): Point => {
@@ -643,7 +665,7 @@ export function Viewer({ doc, bitmapCache, zoom: requestedZoom, fitWidth = false
   const marking = useRef(false); // kart eylemi sürerken yeni seçim başlamaz
   const dragEnd = useRef<(() => void) | null>(null); // süren sürüklemenin dinleyicilerini söker
   const token = useRef(0); // her yeni sürükleme/çift tık/iptal artar: gecikmiş sayfa metni eski seçimi geri getirmesin
-  useEffect(() => () => dragEnd.current?.(), []);
+  useEffect(() => () => { token.current++; dragEnd.current?.(); }, []); // sökülünce bekleyen sayfa metni istekleri de durur
   const drafting = !!draftOverlay || editText;
   const editTextCache = useRef<EditTextCache | null>(null);
   const correctionCache = editText ? (editTextCache.current ??= new Map()) : null;
@@ -700,31 +722,138 @@ export function Viewer({ doc, bitmapCache, zoom: requestedZoom, fitWidth = false
       return;
     }
     dragEnd.current?.();
-    const mine = token.current;
-    const i = Number(pageEl.dataset.page), from = ptAt(pageEl, i, e), x0 = e.clientX, y0 = e.clientY, key = baseKey(keyOf(i));
-    let moved = false, ended = false, lines: TextLine[] | null = null, last = from;
+    const mine = token.current, canvas = el.current!, pagesEl = e.currentTarget;
+    const i = Number(pageEl.dataset.page), from = ptAt(pageEl, i, e), x0 = e.clientX, y0 = e.clientY;
+    const held = !!e.buttons; // tuş durumu bildirilmiyorsa (yapay olay) sonraki `buttons` 0'a güvenilmez
+    // Başlangıç sayfası kaydırınca sökülebilir: sonraki konumlar öğesinden değil düzen kutularından ve `.pages` konumundan hesaplanır.
+    const boxAt = (j: number) => { const b = boxesRef.current[j]; return { b, left: pageLeft(b, live.current.contentW, live.current.dpr), k: b.width / live.current.pages[j].widthPt }; };
+    const busy = () => !!gesture.current || !!pagesRef.current?.classList.contains("zflip"); // zoomBusy'nin basıştan sonra da güncel kalan hali
+    let moved = false, ended = false, cx = x0, cy = y0;
+    let tip: { page: number; p: End } = { page: i, p: from };
+    const head = (): typeof tip => {
+      const pr = pagesEl.getBoundingClientRect(), x = cx - pr.left, y = cy - pr.top, all = boxesRef.current;
+      const j = pageAt(all, live.current.contentW, live.current.dpr, x, y), { b, left, k } = boxAt(j);
+      // İki satır arasındaki boşluk sonraki sayfadan harf kapmaz: aşağı sürüklerken üstteki sayfanın sonu, yukarı sürüklerken alttakinin başı.
+      let a = -1; // boşluğun üstündeki son sayfa
+      if (y < b.rowTop) { a = j - 1; while (a >= 0 && all[a].rowTop === b.rowTop) a--; }
+      else if (y > b.rowTop + b.rowH) { a = j; while (all[a + 1]?.rowTop === b.rowTop) a++; }
+      if (a >= 0 && a + 1 < all.length) return all[a].rowTop >= all[i].rowTop ? { page: a, p: "end" } : { page: a + 1, p: "start" };
+      // Kitap satırında kısa sayfanın altı/üstü de o sayfanın sonu/başıdır.
+      const p: End = j !== i && y < b.top ? "start" : j !== i && y > b.top + b.height ? "end" : { x: (x - left) / k, y: (y - b.top) / k };
+      return { page: j, p };
+    };
+    const got = new Map<number, TextLine[]>(), keys = new Map<number, string>(), whole = new Map<number, Selection>();
+    // Uzun sürüklemede binlerce istek birden gitmez: en çok VIEW_INFLIGHT, imleçteki sayfaya en yakından başlayarak.
+    const queue = new Set<number>(), failed = new Set<number>();
+    let running = 0;
+    const pump = () => {
+      while (running < VIEW_INFLIGHT && queue.size && mine === token.current) {
+        let j = -1;
+        for (const q of queue) if (j < 0 || Math.abs(q - tip.page) < Math.abs(j - tip.page)) j = q;
+        queue.delete(j);
+        running++;
+        void textOf(j).catch((): TextLine[] => { failed.add(j); return []; }).then((l) => {
+          got.set(j, l);
+          running--;
+          pump();
+          if (!moved) return;
+          if (!ended) schedule(); else if (!running && !queue.size) paint(); // bırakıldıktan sonra yalnız son sayfa gelince çizilir
+        });
+      }
+    };
+    const read = (j: number) => {
+      if (!keys.has(j)) { keys.set(j, baseKey(keyOf(j))); queue.add(j); }
+      return got.get(j);
+    };
     // Sayfa metni sürükleme bittikten sonra gelirse seçim burada kesinleşir (kart hiç açılmamazlık olmaz).
     const paint = () => {
-      if (!lines || mine !== token.current) return;
-      const s = selectRange(lines, from, last);
-      setSel(ended && !s.text ? null : { page: i, key, s, dragging: !ended });
+      if (mine !== token.current) return;
+      if (!ended && !busy()) tip = head(); // canlı yakınlaştırmada sayfalar dönüşümlü: son konum korunur
+      const lo = Math.min(i, tip.page), hi = Math.max(i, tip.page), pages: SelPage[] = [];
+      let ready = true, unread = false;
+      for (let j = lo; j <= hi; j++) {
+        const lines = read(j);
+        if (!lines) { ready = false; continue; }
+        unread ||= failed.has(j);
+        // İlk sayfa seçilen uçtan sonuna, son sayfa başından seçilen uca; aradakiler bütün (bir kez hesaplanır).
+        const at = j === i ? from : tip.p, middle = j > lo && j < hi;
+        const s = (middle ? whole.get(j) : undefined) ?? (lo === hi ? selectRange(lines, from, tip.p)
+          : j === lo ? selectRange(lines, at, "end") : j === hi ? selectRange(lines, "start", at) : selectRange(lines, "start", "end"));
+        if (middle) whole.set(j, s);
+        if (s.quads.length) pages.push({ page: j, key: keys.get(j)!, s });
+      }
+      for (const q of queue) if (q < lo || q > hi) { queue.delete(q); keys.delete(q); } // geri sürüklendi: sırası gelmemiş uzak sayfalar beklenmez
+      pump();
+      if (pages.some((p) => !live.current.keys[p.page] || baseKey(live.current.keys[p.page]) !== p.key)) { setSel(null); return; } // metin beklerken sayfa değişti
+      setSel(ended && ready && !pages.length ? null : { pages, release: tip.page, ready, dragging: !ended, failed: unread });
     };
-    void textOf(i).then((l) => { lines = l; if (moved) paint(); }).catch(() => {});
-    const move = (ev: PointerEvent) => {
-      if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 3) return;
-      moved = true;
-      last = ptAt(pageEl, i, ev);
+    // Sürüklerken kare başına en çok bir çizim.
+    let frame: number | null = null, dirty = false, auto: number | null = null;
+    const schedule = () => {
+      if (frame !== null) { dirty = true; return; }
+      frame = requestAnimationFrame(() => { frame = null; if (dirty) { dirty = false; schedule(); } });
       paint();
     };
+    // Üst/alt kenara yaklaşınca ya da dışına çıkınca kaydır; uzaklaştıkça hızlanır.
+    // Bölgenin içinde basmak tek başına kaydırmaz. Kenar şunlardan biriyle kurulur: imleç bölgenin ya da tuvalin dışında görüldü,
+    // basıştan o kenara doğru yeterince ilerledi, ya da o yöne giderek kenara dayandı (tam ekran pencerede dışına çıkılamaz).
+    let armTop = false, armBottom = false;
+    const arm = (y: number) => {
+      const r = canvas.getBoundingClientRect();
+      armTop ||= y >= r.top + EDGE_PX || y < r.top || y0 - y >= EDGE_ARM_DRIFT_PX || (y <= r.top + EDGE_ARM_NEAR_PX && y < y0);
+      armBottom ||= y <= r.bottom - EDGE_PX || y > r.bottom || y - y0 >= EDGE_ARM_DRIFT_PX || (y >= r.bottom - EDGE_ARM_NEAR_PX && y > y0);
+    };
+    arm(y0);
+    const edgeStep = () => {
+      const r = canvas.getBoundingClientRect();
+      if (!r.height) return 0;
+      const under = armBottom ? Math.max(cy - (r.bottom - EDGE_PX), 0) : 0;
+      const over = armTop ? Math.max(r.top + EDGE_PX - cy, 0) : 0;
+      const d = under - over;
+      return Math.sign(d) * Math.min(EDGE_MAX_STEP, Math.ceil(Math.abs(d) / 3));
+    };
+    let last: number | null = null, carry = 0; // önceki karenin zamanı; tam piksele tamamlanmamış yol
+    const tick = (now: number) => {
+      auto = null;
+      const step = edgeStep(), top = canvas.scrollTop;
+      if (!step) { last = null; carry = 0; return; }
+      const dt = last === null ? EDGE_FRAME_MS : Math.min(EDGE_MAX_DT, Math.max(0, now - last));
+      last = now;
+      carry += step * dt / EDGE_FRAME_MS;
+      const px = Math.trunc(carry + Math.sign(carry) * 1e-6); // kayan nokta artığı bir pikseli yutmasın
+      carry -= px;
+      if (px) {
+        scrollTo(top + px);
+        if (canvas.scrollTop === top) { last = null; carry = 0; return; } // belge sonu
+        schedule();
+      }
+      auto = requestAnimationFrame(tick);
+    };
+    const halt = () => { if (auto !== null) cancelAnimationFrame(auto); auto = null; last = null; carry = 0; };
+    const move = (ev: PointerEvent) => {
+      if (held && ev.buttons === 0) { up(); return; } // bırakma olayı kaybolmuş
+      arm(ev.clientY);
+      if (!moved && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 3) return;
+      moved = true;
+      cx = ev.clientX; cy = ev.clientY;
+      schedule();
+      if (auto === null && edgeStep()) auto = requestAnimationFrame(tick);
+    };
+    const scrolled = () => { if (moved) schedule(); }; // tekerlek süren sürüklemeyi uzatır; kıpırdamayan basışı sürüklemeye çevirmez
     const off = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("blur", halt);
+      canvas.removeEventListener("scroll", scrolled);
+      halt();
+      if (frame !== null) cancelAnimationFrame(frame);
       dragEnd.current = null;
     };
     const up = () => {
       off();
       if (!moved) { setSel(null); return; }
+      if (!busy()) tip = head();
       ended = true;
       paint();
       // Sürüklemeden sonra gelen tık (bağlantı düğmesi) yutulur; tık gelmezse dinleyici hemen kalkar.
@@ -734,9 +863,13 @@ export function Viewer({ doc, bitmapCache, zoom: requestedZoom, fitWidth = false
     };
     const cancel = () => { off(); ended = true; token.current++; setSel(null); };
     dragEnd.current = off;
+    read(i);
+    pump();
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", cancel);
+    window.addEventListener("blur", halt); // bırakma başka pencerede kalırsa kaydırma sürmesin
+    canvas.addEventListener("scroll", scrolled);
   };
   const zoomBusy = () => preview !== null || !!pagesRef.current?.classList.contains("zflip"); // canlı Ctrl+tekerlek yakınlaştırması ya da bırakma animasyonu: sayfa dönüşümlü, imleç konumu pt'ye güvenle çevrilemez
   const [ghost, setGhost] = useState<{ page: number; p: PointPt } | null>(null);
@@ -761,34 +894,46 @@ export function Viewer({ doc, bitmapCache, zoom: requestedZoom, fitWidth = false
     if (drafting || drawing || !pageEl || (e.target as Element).closest(".selcard, .objui") || marking.current) return;
     const i = Number(pageEl.dataset.page), p = ptAt(pageEl, i, e), key = baseKey(keyOf(i)), mine = ++token.current;
     if (objects.onDouble(i, p)) { setSel(null); return; }
-    void textOf(i).then((l) => { const w = wordAt(l, p); if (w && mine === token.current) setSel({ page: i, key, s: w, dragging: false }); }).catch(() => {});
+    void textOf(i).then((l) => { const w = wordAt(l, p); if (w && mine === token.current) setSel({ pages: [{ page: i, key, s: w }], release: i, ready: true, dragging: false }); }).catch(() => {});
   };
+  const canCopy = !!sel?.ready && sel.pages.some((p) => p.s.text); // metni bekleyen sayfa varken yarım metin kopyalanmaz
   const copySel = () => {
-    if (!sel?.s.text) return;
-    navigator.clipboard.writeText(sel.s.text.normalize("NFC")).then(() => onNotice(t("sel.copied"), { kind: "ok" }), () => onNotice(t("error.internal")));
+    if (!sel || !canCopy) return;
+    if (sel.failed) { onNotice(t("error.internal")); return; } // okunamayan sayfa varken eksik metin kopyalanmaz
+    navigator.clipboard.writeText(sel.pages.map((p) => p.s.text).join("\n").normalize("NFC")).then(() => onNotice(t("sel.copied"), { kind: "ok" }), () => onNotice(t("error.internal")));
   };
+  const MARK_PAGE_LIMIT = 100; // her sayfa bir geri alma adımı: crates/core/src/edit.rs içindeki HISTORY_LIMIT ile aynı
   const markSel = async (markup: MarkupKind) => {
-    if (!sel || marking.current || editLocked || book || doc.udf) return;
-    const { page, s } = sel;
+    if (!sel?.ready || marking.current || editLocked || book || doc.udf) return;
+    const { pages } = sel, color = markup === "highlight" ? colorAt(HIGHLIGHT_RGB, selColor, mark.custom) : colorAt(LINE_COLORS, selColor, mark.custom);
+    if (sel.failed) { onNotice(t("error.internal")); return; }
+    if (pages.length > MARK_PAGE_LIMIT) { onNotice(t("sel.markLimit")); return; } // seçim kalır, kısaltılabilir
     marking.current = true;
+    const done = trackEdit(doc.docId); // bütün sayfalar tek düzenleme sayılır: Kaydet/sekme kapatma hepsini bekler
     try {
-      const r = await withEdit(doc.docId, () => applyMark(doc.docId, page, { kind: "add", mark: { kind: "textMarkup", markup, quads: s.quads, color: markup === "highlight" ? colorAt(HIGHLIGHT_RGB, selColor, mark.custom) : colorAt(LINE_COLORS, selColor, mark.custom) } }));
-      setSel(null); // yalnız başarıda: hata olursa seçim kalır, yeniden denenebilir
-      onMarkApplied?.(r);
-      dropNotice(r);
-    } catch { onNotice(t("error.internal")); } finally { marking.current = false; }
+      // Sayfa sırasıyla, her sayfa ayrı geri alma adımı; hata olursa kalan sayfalar seçili kalır, yeniden denenebilir.
+      for (let n = 0; n < pages.length; n++) {
+        const { page, s, key } = pages[n], rest = pages.slice(n + 1), now = live.current.keys[page];
+        // Görünüm söküldü ya da sayfa değişti: eklenenler kalır. Uyarı yok, çünkü sayfa listesi altından değişti ve eklenen işaretler zaten görünür.
+        if (!alive.current || !now || baseKey(now) !== key) break;
+        const r = await withEdit(doc.docId, () => applyMark(doc.docId, page, { kind: "add", mark: { kind: "textMarkup", markup, quads: s.quads, color } }));
+        setSel((cur) => (cur && rest.length ? { ...cur, pages: rest } : null));
+        onMarkApplied?.(r);
+        dropNotice(r);
+      }
+    } catch { onNotice(t("error.internal")); } finally { marking.current = false; done(); }
   };
   const ink = inkSpec(mark);
   // Sayfa listesi değişince (silme, sıralama, düzenleme) seçim bırakılır.
   useEffect(() => {
-    setSel((s) => (s && (s.page >= doc.pageCount || baseKey(doc.keys[s.page]) !== s.key) ? null : s));
+    setSel((s) => (s?.pages.some((p) => p.page >= doc.pageCount || baseKey(doc.keys[p.page]) !== p.key) ? null : s));
   }, [doc.keys, doc.pageCount]);
   const copyRef = useRef(copySel), blockedRef = useRef(blocked), objRef = useRef(objects);
   copyRef.current = copySel;
   blockedRef.current = blocked;
   objRef.current = objects;
   const hasText = useRef(false);
-  hasText.current = !!sel?.s.text;
+  hasText.current = canCopy;
   const anySel = !drafting && (sel !== null || objects.hasSelection);
   useEffect(() => {
     if (!anySel) return;
@@ -798,7 +943,7 @@ export function Viewer({ doc, bitmapCache, zoom: requestedZoom, fitWidth = false
       const a = document.activeElement;
       if (a?.closest(".k-pop")) return; // açık renk seçici / liste: Esc yalnız onu kapatır
       if (blockedRef.current || a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement || (a && a !== document.body && a !== document.documentElement && !el.current?.contains(a) && !a.closest(".marktoolbar, .ann-stack"))) return;
-      if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); setSel(null); objRef.current.clear(); }
+      if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); token.current++; dragEnd.current?.(); setSel(null); objRef.current.clear(); }
       else if (objRef.current.onKey(e)) { e.preventDefault(); e.stopImmediatePropagation(); }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && hasText.current) { e.preventDefault(); copyRef.current(); }
     };
@@ -843,6 +988,8 @@ export function Viewer({ doc, bitmapCache, zoom: requestedZoom, fitWidth = false
   }, []);
 
   const shown = range.last < range.first ? [] : boxes.slice(from, to + 1);
+  // Kart bir kez, bırakılan sayfada (orada seçili metin yoksa en yakın seçili sayfada) görünür.
+  const cardAt = sel && sel.ready && !sel.dragging && sel.pages.length ? sel.pages.reduce((a, p) => (Math.abs(p.page - sel.release) < Math.abs(a.page - sel.release) ? p : a)) : null;
   const draftItems = draftOverlay?.drafts;
   const draftsByPage = useMemo(() => {
     const pages = new Map<number, DraftView[]>();
@@ -870,9 +1017,9 @@ export function Viewer({ doc, bitmapCache, zoom: requestedZoom, fitWidth = false
       <div className="area" ref={sentinel} />
       <div className="pages" style={{ height: totalHeight(boxes), width: contentW }} onPointerDown={onSelDown} onPointerMove={stampTool ? onGhost : undefined} onPointerLeave={stampTool ? () => setGhost(null) : undefined} onDoubleClick={onSelDouble}>
         <div className="zoomer" ref={pagesRef} style={preview ? { transform: `translate(${preview.tx}px, ${preview.ty}px) scale(${preview.s})` } : undefined} onTransitionEnd={(ev) => { if (ev.target === ev.currentTarget) endFlip(); }}>
-        {shown.map((b, i) => <PageCanvas key={baseKey(keyOf(b.index))} current={(book ? b.rowTop === boxes[currentPage]?.rowTop : b.index === currentPage) && !editText} box={b} left={pageLeft(b, contentW, dpr)} bitmap={bitmaps[i]} size={doc.pages[b.index]} marks={marksByPage.get(b.index) ?? NO_MARKS} links={links.current.get(baseKey(keyOf(b.index))) ?? NO_LINKS} onLink={mark.open || editText ? NOOP : onLink} onHoverLink={onHoverLink} selQuads={sel?.page === b.index ? sel.s.quads : undefined}>
-          {sel?.page === b.index && !sel.dragging && sel.s.text && (() => {
-            const bb = selectionBox(sel.s.quads), k = b.width / doc.pages[b.index].widthPt;
+        {shown.map((b, i) => <PageCanvas key={baseKey(keyOf(b.index))} current={(book ? b.rowTop === boxes[currentPage]?.rowTop : b.index === currentPage) && !editText} box={b} left={pageLeft(b, contentW, dpr)} bitmap={bitmaps[i]} size={doc.pages[b.index]} marks={marksByPage.get(b.index) ?? NO_MARKS} links={links.current.get(baseKey(keyOf(b.index))) ?? NO_LINKS} onLink={mark.open || editText ? NOOP : onLink} onHoverLink={onHoverLink} selQuads={sel?.pages.find((p) => p.page === b.index)?.s.quads}>
+          {cardAt?.page === b.index && (() => {
+            const bb = selectionBox(cardAt.s.quads), k = b.width / doc.pages[b.index].widthPt;
             return <SelectionCard custom={mark.custom} onCustom={onCustomColor} anchor={{ left: bb.x0 * k, top: bb.y0 * k, bottom: bb.y1 * k, pageW: b.width, pageH: b.height }} color={selColor} onColor={setSelColor} onCopy={copySel} onMark={(m) => void markSel(m)} copyOnly={book || !!doc.udf} />;
           })()}
           {drawing && <MarkLayer tool={mark.tool} docId={doc.docId} index={b.index} size={doc.pages[b.index]} k={b.width / doc.pages[b.index].widthPt} ink={ink} pageKey={keyOf(b.index)} bitmap={bitmaps[i]} onOp={(op) => applyOp(b.index, op).then((r) => !!r)} onPlace={(tool, p) => objects.place(b.index, tool, p)} stamp={stamp && mark.tool === "signature" ? stamp : null} onStamp={(p) => void stampAt(b.index, p)} />}

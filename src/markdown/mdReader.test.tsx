@@ -341,3 +341,31 @@ describe("MdReader search", () => {
     await waitFor(() => expect(onTotal).toHaveBeenLastCalledWith(1)); // içindekiler listesindeki "Ab" sayılmaz
   });
 });
+
+describe("MdReader code copy", () => {
+  const CODE = '<p>x</p><pre><code>a = 1\n  b\n</code></pre>';
+  const writeText = vi.fn(async (_: string) => {});
+  beforeEach(() => Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true }));
+
+  it("copies the exact text, adds none to the article and does not change after the click", async () => {
+    await reader({ html: CODE });
+    const card = document.querySelector(".md-card")!, btn = screen.getByRole("button", { name: t("md.copyCode") });
+    expect(card.textContent).toBe("xa = 1\n  b\n");
+    const before = btn.outerHTML;
+    await act(async () => { fireEvent.click(btn); });
+    expect(writeText).toHaveBeenCalledWith("a = 1\n  b");
+    expect(btn.outerHTML).toBe(before);
+  });
+  it("each button copies its own block", async () => {
+    await reader({ html: '<pre><code>one\n</code></pre><pre><code>two\n</code></pre>' });
+    const [first, second] = screen.getAllByRole("button", { name: t("md.copyCode") });
+    await act(async () => { fireEvent.click(second); });
+    expect(writeText).toHaveBeenLastCalledWith("two");
+    await act(async () => { fireEvent.click(first); });
+    expect(writeText).toHaveBeenLastCalledWith("one");
+  });
+  it("is absent in the preview", async () => {
+    await reader({ html: CODE }, vi.fn(), true);
+    expect(screen.queryByRole("button", { name: t("md.copyCode") })).toBeNull();
+  });
+});

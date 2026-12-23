@@ -2825,7 +2825,7 @@ fn refused_or_gone(tag: &str, bytes: &[u8], codes: &[u8]) {
     // Harfler sayfa dışına dağılmışsa (büyük `Tc`) yalnız görünen `V` işaretlenir.
     let word = if before.iter().map(|c| c.c).collect::<String>().contains("Veli") { "Veli" } else { "V" };
     ws.apply_draft(DraftOp::Add(vec![(0, word_rect(&before, word), Fill::White)])).unwrap();
-    let refused = |e: CoreError| assert!(matches!(e, CoreError::RedactFailed(_) | CoreError::RedactUnsupportedContent(_) | CoreError::RedactVerifyFailed), "{tag}: {e:?}");
+    let refused = |e: CoreError| assert!(matches!(e, CoreError::RedactFailed(_) | CoreError::RedactRefused { reason: crate::RedactRefusal::PartialLetter, .. } | CoreError::RedactUnsupportedContent(_) | CoreError::RedactVerifyFailed), "{tag}: {e:?}");
     if let Err(e) = ws.erase() {
         return refused(e);
     }
@@ -3022,4 +3022,506 @@ fn ordinary_documents_count_no_redaction_anomaly() {
             assert_eq!(doc.take_redact_anomalies().unwrap(), 0, "{name} page {i}");
         }
     }
+}
+
+// ---------------------------------------------------------------- Eksi genişlik ve aynalı metin
+
+/// Dört harfli Type 3 yazı tipiyle (her harf 50..550 × 0..700 dikdörtgen) tek sayfa. `a`: FontMatrix'in yatay ölçeği.
+fn type3_pdf(content: &[u8], a: &str, width: i32) -> Vec<u8> {
+    type3_glyph_pdf(content, a, width, "600 0 d0 50 0 500 700 re f")
+}
+
+fn type3_glyph_pdf(content: &[u8], a: &str, width: i32, glyph: &str) -> Vec<u8> {
+    let widths = vec![width.to_string(); 23].join(" ");
+    pdf(
+        &[
+            d("<< /Type /Catalog /Pages 2 0 R >>"),
+            d("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            d(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] {FONT_RES} /Contents 4 0 R >>")),
+            s("", content),
+            d(&format!("<< /Type /Font /Subtype /Type3 /FontBBox [0 0 600 700] /FontMatrix [{a} 0 0 0.001 0 0] /CharProcs 6 0 R \
+                /Encoding << /Differences [86 /V 101 /e 105 /i 108 /l] >> /FirstChar 86 /LastChar 108 /Widths [{widths}] >>")),
+            d("<< /V 7 0 R /e 7 0 R /i 7 0 R /l 7 0 R >>"),
+            s("", glyph.as_bytes()),
+        ],
+        "",
+    )
+}
+
+/// Tek sayfa; `/F1` = `font` (nesne 5), `extra` nesne 6'dan başlar.
+fn font_pdf(content: &[u8], font: &str, extra: Vec<Obj>) -> Vec<u8> {
+    let mut objects = vec![
+        d("<< /Type /Catalog /Pages 2 0 R >>"),
+        d("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        d(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] {FONT_RES} /Contents 4 0 R >>")),
+        s("", content),
+        d(font),
+    ];
+    objects.extend(extra);
+    pdf(&objects, "")
+}
+
+fn negative_type1(content: &[u8]) -> Vec<u8> {
+    let widths = vec!["-500"; 95].join(" ");
+    font_pdf(content, &format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 126 /Widths [{widths}] >>"), vec![])
+}
+
+/// Dikey yazı (Identity-V); kodlar Helvetica'nın `Veli` glif numaralarıdır. `w2`: dikey ilerleme.
+fn vertical_pdf(w2: i32) -> Vec<u8> {
+    let cmap = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /T def /CMapType 2 def \
+1 begincodespacerange <0000> <FFFF> endcodespacerange \
+4 beginbfchar <0037> <0056> <0046> <0065> <004D> <006C> <004A> <0069> endbfchar \
+endcmap CMapName currentdict /CMap defineresource pop end end";
+    font_pdf(
+        b"BT /F1 20 Tf 300 700 Td <00370046004D004A> Tj ET",
+        "<< /Type /Font /Subtype /Type0 /BaseFont /Helvetica /Encoding /Identity-V /DescendantFonts [6 0 R] /ToUnicode 7 0 R >>",
+        vec![
+            d(&format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Helvetica /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 600 /DW2 [880 {w2}] /FontDescriptor 8 0 R >>")),
+            s("", cmap),
+            d("<< /Type /FontDescriptor /FontName /Helvetica /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>"),
+        ],
+    )
+}
+
+/// `mark` görünen ilk harfin mürekkebi üstündedir. Sonuç: "partial" (yalnız bir kısmı kapalı reddi), "refused" (desteklenmeyen içerik), "erased" ya da "kept".
+fn mark_first_letter(tag: &str, bytes: &[u8], mark: RectPt) -> &'static str {
+    let dir = Dir::new(tag);
+    let input = dir.write("in.pdf", bytes);
+    let mut ws = open(&input, None);
+    assert!(pixel_range(&render_page(&ws), mark).0 < 128, "{tag}: no ink under the mark");
+    ws.apply_draft(DraftOp::Add(vec![(0, mark, Fill::White)])).unwrap();
+    let refused = |e: CoreError| {
+        match e {
+            CoreError::RedactRefused { reason: crate::RedactRefusal::PartialLetter, .. } => "partial",
+            CoreError::RedactUnsupportedContent(0) => "refused",
+            _ => panic!("{tag}: {e:?}"),
+        }
+    };
+    if let Err(e) = ws.erase() {
+        return refused(e);
+    }
+    let out = dir.path("out.pdf");
+    match save_as(&mut ws, &out, false) {
+        Err(e) => refused(e),
+        Ok(outcome) => {
+            assert!(outcome.redaction_verified, "{tag}");
+            let text: String = flat(&open(&out, None).page_text(0).unwrap()).iter().map(|c| c.c).collect();
+            if text.contains('V') || contains_anywhere(&open_pdf(&out, None), "Veli") { "kept" } else { "erased" }
+        }
+    }
+}
+
+fn check_outcomes(cases: Vec<(&str, Vec<u8>, RectPt, &str)>) {
+    let got: Vec<_> = cases.iter().map(|(tag, bytes, mark, _)| (*tag, mark_first_letter(tag, bytes, *mark))).collect();
+    println!("{got:?}");
+    assert_eq!(got, cases.iter().map(|c| (c.0, c.3)).collect::<Vec<_>>());
+}
+
+const BT_VELI: &[u8] = b"BT /F1 20 Tf 72 700 Td (Veli) Tj ET";
+
+/// Yazı tipinin ölçüleri alışılmadık olsa da işaretlenen mürekkebin harfi ya silinir ya da silme reddedilir.
+#[test]
+fn marked_ink_is_erased_or_refused() {
+    let form = {
+        let widths = vec!["-500"; 95].join(" ");
+        pdf(
+            &[
+                d("<< /Type /Catalog /Pages 2 0 R >>"),
+                d("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+                d("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Fm0 6 0 R >> >> /Contents 4 0 R >>"),
+                s("", b"/Fm0 Do"),
+                d(&format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 126 /Widths [{widths}] >>")),
+                s(&format!("/Type /XObject /Subtype /Form /BBox [0 0 595 842] {FONT_RES}"), BT_VELI),
+            ],
+            "",
+        )
+    };
+    let small_box = "0 0 0 0 10 10 d1 50 0 500 700 re f";
+    check_outcomes(vec![
+        ("neg-type1", negative_type1(BT_VELI), r(76., 130., 7., 10.), "partial"),
+        ("neg-type1-form", form, r(76., 130., 7., 10.), "partial"),
+        ("neg-type3", type3_pdf(BT_VELI, "0.001", -600), r(76., 130., 6., 10.), "partial"),
+        ("mirror-matrix", type3_pdf(BT_VELI, "-0.001", 600), r(63., 130., 6., 10.), "erased"),
+        ("mirror-matrix-neg-widths", type3_pdf(BT_VELI, "-0.001", -600), r(63., 130., 6., 10.), "partial"),
+        ("zero-type3", type3_pdf(BT_VELI, "0.001", 0), r(74., 130., 7., 10.), "partial"),
+        ("zero-declared-box", type3_glyph_pdf(BT_VELI, "0.001", 0, small_box), r(74., 130., 7., 10.), "partial"),
+        ("vertical", vertical_pdf(-1000), r(295., 147., 10., 12.), "partial"),
+        ("vertical-upward", vertical_pdf(1000), r(295., 147., 10., 12.), "erased"),
+        // Mürekkebin yalnız bir yanını kaplayan alan.
+        ("side-neg-type3", type3_pdf(BT_VELI, "0.001", -600), r(79., 130., 5., 10.), "partial"),
+        ("side-zero-type3", type3_pdf(BT_VELI, "0.001", 0), r(79., 130., 5., 10.), "partial"),
+    ]);
+}
+
+/// Taban `V`, üstüne binen sıfır genişlikli aksan `e` (mürekkebi başlangıcının solunda), ayrı bir `l`.
+fn accent_pdf() -> Vec<u8> {
+    pdf(
+        &[
+            d("<< /Type /Catalog /Pages 2 0 R >>"),
+            d("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            d(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] {FONT_RES} /Contents 4 0 R >>")),
+            s("", b"BT /F1 20 Tf 72 700 Td (Ve) Tj 60 0 Td (l) Tj ET"),
+            d("<< /Type /Font /Subtype /Type3 /FontBBox [-600 0 600 900] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs 6 0 R \
+                /Encoding << /Differences [86 /V 101 /e 108 /l] >> /FirstChar 86 /LastChar 108 \
+                /Widths [600 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 600] >>"),
+            d("<< /V 7 0 R /e 8 0 R /l 7 0 R >>"),
+            s("", b"600 0 d0 50 0 500 700 re f"),
+            s("", b"0 0 d0 -400 750 200 150 re f"),
+        ],
+        "",
+    )
+}
+
+#[test]
+fn combining_accent_goes_with_its_letter_and_stays_beside_another_word() {
+    // Harf kutusunu aksanın başlangıcına kadar kaplayan alan ikisini de siler; yandaki sözcüğün alanı ikisine de dokunmaz.
+    for (tag, mark, kept) in [("accent-base", r(73., 125., 11.5, 16.), "l"), ("accent-neighbour", r(133., 125., 9., 16.), "Ve")] {
+        let dir = Dir::new(tag);
+        let mut ws = open(&dir.write("in.pdf", &accent_pdf()), None);
+        ws.apply_draft(DraftOp::Add(vec![(0, mark, Fill::White)])).unwrap();
+        ws.erase().unwrap();
+        let out = dir.path("out.pdf");
+        assert!(save_as(&mut ws, &out, false).unwrap().redaction_verified, "{tag}");
+        let text: String = flat(&open(&out, None).page_text(0).unwrap()).iter().map(|c| c.c).filter(|c| !c.is_whitespace()).collect();
+        assert_eq!(text, kept, "{tag}");
+    }
+    // Harfi kaplayıp aksanın başlangıcına ulaşmayan alan: aksan harfiyle birlikte gider.
+    check_outcomes(vec![("accent-inside", accent_pdf(), r(73., 125., 9., 16.), "erased")]);
+}
+
+/// Mürekkebi birbirinden uzak parçalardan oluşan glif de işaretlenen yerde silinir ya da reddedilir.
+#[test]
+fn far_apart_ink_is_erased_or_refused() {
+    check_outcomes(vec![
+        ("far-zero-width", type3_glyph_pdf(BT_VELI, "0.001", 0, "0 0 d0 100 0 500 700 re f -20000 0 10 10 re f"), r(74., 130., 7., 10.), "partial"),
+        ("far-both-sides", type3_glyph_pdf(BT_VELI, "0.001", 600, "600 0 d0 5000 0 500 700 re f -4400 0 10 10 re f"), r(174., 130., 7., 10.), "partial"),
+    ]);
+}
+
+/// Glifi bir görüntü olan Type 3 yazı tipi.
+#[test]
+fn image_glyph_is_erased_or_refused() {
+    let image = "0 0 d0 q 500 0 0 700 100 0 cm BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID 00> EI Q";
+    check_outcomes(vec![("image-glyph", type3_glyph_pdf(BT_VELI, "0.001", 0, image), r(74., 130., 7., 10.), "refused")]);
+}
+
+/// Gömülü Arial ile tek satır; aksanlar ayrık (U+0301, sıfır ilerleme).
+fn arial_pdf(text: &str) -> Option<Vec<u8>> {
+    arial_tj(&[(0, text)])
+}
+
+/// `parts`: (öncesindeki `TJ` sayısı, metin). Arial bu bilgisayarda yoksa `None`; test atlanır.
+fn arial_tj(parts: &[(i32, &str)]) -> Option<Vec<u8>> {
+    let windows = PathBuf::from(std::env::var_os("WINDIR")?);
+    let Ok(arial) = std::fs::read(windows.join("Fonts").join("arial.ttf")) else {
+        println!("skipped: arial.ttf not found");
+        return None;
+    };
+    let text: String = parts.iter().map(|p| p.1).collect();
+    let font = mupdf::Font::from_bytes("Arial", &arial).unwrap();
+    let gid = |c: char| font.encode_character(c as i32).unwrap();
+    let mut letters: Vec<char> = text.chars().collect();
+    letters.sort_unstable();
+    letters.dedup();
+    let map: String = letters.iter().map(|&c| format!("<{:04X}> <{:04X}> ", gid(c), c as u32)).collect();
+    let widths: String = letters.iter().map(|&c| {
+        let w = if c == '\u{301}' { 0. } else { (font.advance_glyph(gid(c)).unwrap() * 1000.).round() };
+        format!("{} [{w}] ", gid(c))
+    }).collect();
+    let codes: String = parts.iter().map(|(adj, part)| {
+        format!("{adj} <{}> ", part.chars().map(|c| format!("{:04X}", gid(c))).collect::<String>())
+    }).collect();
+    let cmap = format!("/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /T def /CMapType 2 def \
+1 begincodespacerange <0000> <FFFF> endcodespacerange \
+{} beginbfchar {map}endbfchar \
+endcmap CMapName currentdict /CMap defineresource pop end end", letters.len());
+    Some(pdf(
+        &[
+            d("<< /Type /Catalog /Pages 2 0 R >>"),
+            d("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            d(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] {FONT_RES} /Contents 4 0 R >>")),
+            s("", format!("BT /F1 20 Tf 72 700 Td [{codes}] TJ ET").as_bytes()),
+            d("<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Arial /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 7 0 R >>"),
+            d(&format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+Arial /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /W [{widths}] /FontDescriptor 8 0 R /CIDToGIDMap /Identity >>")),
+            s("", cmap.as_bytes()),
+            d("<< /Type /FontDescriptor /FontName /ABCDEF+Arial /Flags 32 /FontBBox [-665 -325 2000 1006] /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 /FontFile2 9 0 R >>"),
+            s("", &arial),
+        ],
+        "",
+    ))
+}
+
+/// `from..to` harflerinin seçim alanını (tam kutular; `inset` kadar içeriden) siler. Ok: kalan metin, boşluksuz.
+fn erase_letters(tag: &str, input: &Path, from: usize, to: usize, inset: f32, fill: Fill, out: &str) -> Result<String, CoreError> {
+    let dir = input.parent().unwrap();
+    let mut ws = open(input, None);
+    let before = flat(&ws.page_text(0).unwrap());
+    let (first, last) = (before[from].quad, before[to - 1].quad);
+    let area = r(first.ul.x + inset, first.ul.y, last.ur.x - first.ul.x - 2. * inset, first.ll.y - first.ul.y);
+    ws.apply_draft(DraftOp::Add(vec![(0, area, fill)])).unwrap();
+    ws.erase()?;
+    let out = dir.join(out);
+    assert!(save_as(&mut ws, &out, false)?.redaction_verified, "{tag}");
+    Ok(flat(&open(&out, None).page_text(0).unwrap()).iter().map(|c| c.c).filter(|c| !c.is_whitespace()).collect())
+}
+
+#[test]
+fn exact_marks_on_decomposed_text() {
+    // Harf sırası: a e ´ [boşluk] l a
+    let spaced = "ae\u{301} la";
+    let joined = "ae\u{301}la";
+    let mut got = Vec::new();
+    for (tag, text, from, to, inset) in [
+        ("word-after-accent", spaced, 4, 6, 0.),
+        ("word-with-accent", spaced, 0, 3, 0.),
+        ("cluster-mid-word", joined, 1, 3, 0.),
+        ("base-only-mid-word", joined, 1, 2, 0.),
+        ("base-inside", joined, 1, 2, 1.),
+        ("letter-after-cluster", joined, 3, 4, 0.),
+        ("letters-after-cluster", joined, 3, 5, 0.),
+        ("letter-before-cluster", joined, 0, 1, 0.),
+    ] {
+        let dir = Dir::new(tag);
+        let Some(bytes) = arial_pdf(text) else { return };
+        let input = dir.write("in.pdf", &bytes);
+        got.push((tag, erase_letters(tag, &input, from, to, inset, Fill::White, "out.pdf")));
+    }
+    println!("{got:#?}");
+    let ok = |t: &str| Ok::<_, CoreError>(t.to_string());
+    let want = [
+        ok("ae\u{301}"), ok("la"), ok("ala"), ok("ala"), ok("ala"), ok("ae\u{301}a"), ok("ae\u{301}"), ok("e\u{301}la"),
+    ];
+    assert_eq!(got.iter().map(|g| g.1.clone()).collect::<Vec<_>>(), want);
+}
+
+/// Yalnız metin kipinde de aksan harfiyle birlikte gider; kayıtlı çıktıda ikinci silme çalışır.
+#[test]
+fn text_only_accent_then_second_erase_on_the_output() {
+    let dir = Dir::new("accent-twice");
+    let Some(bytes) = arial_pdf("ae\u{301}la") else { return };
+    let input = dir.write("in.pdf", &bytes);
+    assert_eq!(erase_letters("first", &input, 1, 2, 1., Fill::TextOnly, "one.pdf"), Ok("ala".into()));
+    assert_eq!(erase_letters("second", &dir.path("one.pdf"), 2, 3, 0., Fill::White, "two.pdf"), Ok("aa".into()));
+}
+
+/// Gömülü Arial: `V` üstünde sıfır ilerlemeli birleşen aksan.
+#[test]
+fn embedded_zero_advance_accent_goes_with_its_letter() {
+    let dir = Dir::new("arial-accent");
+    let Some(bytes) = arial_pdf("V\u{301}") else { return };
+    let input = dir.write("in.pdf", &bytes);
+    assert_eq!(erase_letters("arial-accent", &input, 0, 1, 1., Fill::White, "out.pdf"), Ok(String::new()));
+}
+
+/// Eğik harfin taşan mürekkebi, yükseltilmiş ve konturlu metin: komşu sözcük silinince yerinde kalır.
+#[test]
+fn overhanging_ink_beside_the_marked_word_stays() {
+    for (tag, content) in [
+        ("italic", &b"BT /F2 20 Tf 72 700 Td (ff) Tj /F1 20 Tf (Veli) Tj ET"[..]),
+        ("rise-stroke", b"BT /F1 20 Tf 72 700 Td 8 Ts 2 Tr 50 Tz (Ali) Tj 0 Ts 0 Tr 100 Tz ( Veli) Tj ET"),
+    ] {
+        let bytes = pdf(
+            &[
+                d("<< /Type /Catalog /Pages 2 0 R >>"),
+                d("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+                d("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 4 0 R >>"),
+                s("", content),
+                d(HELV),
+                d("<< /Type /Font /Subtype /Type1 /BaseFont /Times-Italic >>"),
+            ],
+            "",
+        );
+        erase_word_keeps_rest(tag, &bytes, "Veli");
+    }
+}
+
+/// Aynalı ve olağan dikey metin reddedilmez, silinir.
+#[test]
+fn mirrored_and_vertical_text_is_erased() {
+    let helvetica = |content: &[u8]| ctl(content, "", None);
+    check_outcomes(vec![
+        ("neg-tz", helvetica(b"BT /F1 20 Tf -100 Tz 300 700 Td (Veli) Tj ET"), r(289., 130., 7., 10.), "erased"),
+        ("neg-size", helvetica(b"BT /F1 -20 Tf 300 700 Td (Veli) Tj ET"), r(289., 144., 7., 10.), "erased"),
+        ("mirror-tm", helvetica(b"BT /F1 20 Tf -1 0 0 1 300 700 Tm (Veli) Tj ET"), r(289., 130., 7., 10.), "erased"),
+        ("flip-tm", helvetica(b"BT /F1 20 Tf 1 0 0 -1 300 700 Tm (Veli) Tj ET"), r(303., 144., 7., 10.), "erased"),
+        ("mirror-ctm", helvetica(b"-1 0 0 1 595 0 cm BT /F1 20 Tf 295 700 Td (Veli) Tj ET"), r(289., 130., 7., 10.), "erased"),
+        ("vertical", vertical_pdf(-1000), r(295., 148., 12., 17.), "erased"),
+    ]);
+}
+
+/// Type 3 `V`; `bbox` ve `width` gerçek mürekkepten (50..550 × 0..700) çok büyük olabilir.
+fn boxed_type3(bbox: &str, width: i32) -> Vec<u8> {
+    font_pdf(
+        b"BT /F1 20 Tf 72 700 Td (V) Tj ET",
+        &format!("<< /Type /Font /Subtype /Type3 /FontBBox [{bbox}] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs 6 0 R \
+            /Encoding << /Differences [86 /V] >> /FirstChar 86 /LastChar 86 /Widths [{width}] >>"),
+        vec![d("<< /V 7 0 R >>"), s("", format!("{width} 0 d0 50 0 500 700 re f").as_bytes())],
+    )
+}
+
+fn oversized_boxes() -> [(&'static str, Vec<u8>); 3] {
+    [
+        ("tall", boxed_type3("0 0 600 9000", 600)),
+        ("deep", boxed_type3("0 -9000 600 700", 600)),
+        ("wide", boxed_type3("0 0 600 700", 6000)),
+    ]
+}
+
+#[test]
+fn oversized_font_box_does_not_hide_marked_ink() {
+    let marks = [("full", r(72.5, 125., 11., 18.)), ("lower-half", r(72.5, 136., 11., 7.)), ("one-side", r(79.5, 130., 4., 10.))];
+    for (name, bytes) in oversized_boxes() {
+        for (part, mark) in marks {
+            assert_eq!(mark_first_letter(&format!("{name}-{part}"), &bytes, mark), "erased", "{name} {part}");
+        }
+    }
+}
+
+/// Son kapı süzgeçten bağımsızdır: silinmemiş sayfada işaretli harfi kendisi görür, boş alanda görmez.
+#[test]
+fn painted_gate_sees_marked_ink_by_itself() {
+    let mut cases: Vec<(&str, Vec<u8>, RectPt)> = oversized_boxes().into_iter().map(|(n, b)| (n, b, r(72.5, 125., 11., 18.))).collect();
+    cases.extend([
+        ("zero-width", type3_pdf(BT_VELI, "0.001", 0), r(74., 130., 7., 10.)),
+        ("negative-width", type3_pdf(BT_VELI, "0.001", -600), r(76., 130., 6., 10.)),
+        ("far-zero-width", type3_glyph_pdf(BT_VELI, "0.001", 0, "0 0 d0 100 0 500 700 re f -20000 0 10 10 re f"), r(74., 130., 7., 10.)),
+        ("far-both-sides", type3_glyph_pdf(BT_VELI, "0.001", 600, "600 0 d0 5000 0 500 700 re f -4400 0 10 10 re f"), r(174., 130., 7., 10.)),
+        ("vertical", vertical_pdf(-1000), r(295., 147., 10., 12.)),
+    ]);
+    for (tag, bytes, mark) in cases {
+        let dir = Dir::new(&format!("gate-{tag}"));
+        let doc = open_pdf(&dir.write("in.pdf", &bytes), None);
+        let shown = |m: RectPt| mupdf::Rect::new(m.x, m.y, m.x + m.w, m.y + m.h);
+        assert_eq!(doc.painted_glyph_in(0, &[shown(mark)]).unwrap().map(|h| h.0), Some(0), "{tag}");
+        assert_eq!(doc.painted_glyph_in(0, &[shown(r(400., 400., 50., 50.))]).unwrap(), None, "{tag}");
+    }
+}
+
+/// Alan sözcüğü x yüksekliğine kadar kaplar, aksanın mürekkebine ulaşmaz: aksan üstünde durduğu harfle gider.
+#[test]
+fn accent_follows_its_erased_letter() {
+    let dir = Dir::new("accent-follows");
+    let Some(bytes) = arial_pdf("ae\u{301}la") else { return };
+    let mut ws = open(&dir.write("in.pdf", &bytes), None);
+    ws.apply_draft(DraftOp::Add(vec![(0, r(72., 131.2, 37.8, 11.3), Fill::White)])).unwrap();
+    ws.erase().unwrap();
+    let out = dir.path("out.pdf");
+    assert!(save_as(&mut ws, &out, false).unwrap().redaction_verified);
+    assert!(flat(&open(&out, None).page_text(0).unwrap()).iter().all(|c| c.c.is_whitespace()));
+}
+
+/// Yalnız metin kipinde eğik harflerin yanındaki sözcük silinir.
+#[test]
+fn text_only_erase_beside_italic_overhang_succeeds() {
+    let bytes = pdf(
+        &[
+            d("<< /Type /Catalog /Pages 2 0 R >>"),
+            d("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            d("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 4 0 R >>"),
+            s("", b"BT /F2 20 Tf 72 700 Td (ff) Tj /F1 20 Tf (Veli) Tj /F2 20 Tf (ff) Tj ET"),
+            d(HELV),
+            d("<< /Type /Font /Subtype /Type1 /BaseFont /Times-Italic >>"),
+        ],
+        "",
+    );
+    let dir = Dir::new("text-only-italic");
+    let mut ws = open(&dir.write("in.pdf", &bytes), None);
+    let area = word_rect(&flat(&ws.page_text(0).unwrap()), "Veli");
+    ws.apply_draft(DraftOp::Add(vec![(0, area, Fill::TextOnly)])).unwrap();
+    ws.erase().unwrap();
+    let text: String = flat(&ws.page_text(0).unwrap()).iter().map(|c| c.c).filter(|c| !c.is_whitespace()).collect();
+    assert_eq!(text, "ffff");
+}
+
+/// İzlenen örnek belgelerin her sayfasında ilk sözcüğün tam harf kutuları silinip kaydedilir. Beklenen retler 1.0.5'in
+/// süzgeciyle de aynıdır; liste değişirse yeni bir ret var demektir.
+#[test]
+fn first_word_of_every_fixture_page_erases() {
+    let mut got = Vec::new();
+    for name in ["report.pdf", "book_12.pdf", "mixed.pdf", "rotated.pdf", "forms.pdf", "annots.pdf", "redact_personal.pdf",
+        "redact_xobject.pdf", "redact_scan_ocr.pdf", "redact_textonly_art.pdf", "edit_shared_xobject.pdf"]
+    {
+        for fill in [Fill::White, Fill::TextOnly] {
+            let dir = Dir::new(&format!("first-word-{name}-{fill:?}"));
+            let mut ws = open(&dir.copy(name, "in.pdf"), None);
+            let mut marks = Vec::new();
+            for page in 0..ws.info().page_count {
+                let chars = flat(&ws.page_text(page).unwrap());
+                let Some(start) = chars.iter().position(|c| !c.c.is_whitespace()) else { continue };
+                let end = chars[start..].iter().position(|c| c.c.is_whitespace()).map_or(chars.len(), |n| start + n);
+                let (first, last) = (chars[start].quad, chars[end - 1].quad);
+                let (x0, x1) = (first.ul.x.min(last.lr.x), first.ul.x.max(last.lr.x));
+                let (y0, y1) = (first.ul.y.min(last.lr.y), first.ul.y.max(last.lr.y));
+                marks.push((page, r(x0 + 0.5, y0 + 1., (x1 - x0 - 1.).max(1.), (y1 - y0 - 2.).max(1.)), fill));
+            }
+            if marks.is_empty() {
+                continue;
+            }
+            ws.apply_draft(DraftOp::Add(marks)).unwrap();
+            let result = ws.erase().map(|_| ()).and_then(|()| save_as(&mut ws, &dir.path("out.pdf"), false).map(|_| ()));
+            if let Err(e) = result {
+                got.push(format!("{name} {fill:?}: {e:?}"));
+            }
+        }
+    }
+    assert_eq!(got, [
+        "forms.pdf White: RedactVerifyFailed",
+        "forms.pdf TextOnly: RedactVerifyFailed",
+        "redact_personal.pdf White: RedactVerifyFailed",
+        "redact_personal.pdf TextOnly: RedactVerifyFailed",
+        "redact_scan_ocr.pdf TextOnly: RedactRefused { draft: DraftId(1), reason: ImageText }",
+    ]);
+}
+
+/// Aksan akışta `a`dan sonra gelir ama `TJ` ile `e`nin üstüne konmuştur: `a` silinince `e`nin aksanı yerinde kalır.
+#[test]
+fn accent_over_the_next_letter_stays_when_the_letter_before_it_is_erased() {
+    let Some(bytes) = arial_tj(&[(0, "a"), (-556, "\u{301}"), (556, "el")]) else { return };
+    let dir = Dir::new("accent-next");
+    let input = dir.write("in.pdf", &bytes);
+    assert_eq!(erase_letters("accent-next", &input, 0, 1, 0.5, Fill::White, "out.pdf"), Ok("\u{301}el".into()));
+}
+
+/// `TJ` boşluğundan sonra gelen aksan önceki sözcüğe ait değildir: sözcük reddedilmeden silinir.
+#[test]
+fn accent_after_a_gap_does_not_block_erasing_the_word_before() {
+    let Some(bytes) = arial_tj(&[(0, "ea"), (-300, "\u{301}el")]) else { return };
+    let dir = Dir::new("accent-gap");
+    let input = dir.write("in.pdf", &bytes);
+    let left = erase_letters("accent-gap", &input, 0, 2, 0., Fill::White, "out.pdf").unwrap();
+    println!("accent-gap: {left:?}");
+    assert!(left.ends_with("el") && !left.contains('a'), "{left:?}");
+}
+
+/// Döndürülmüş ve kırpma kutusu kaydırılmış sayfada son kapı tam olarak işaretli harfleri sayar.
+#[test]
+fn painted_gate_maps_areas_on_a_rotated_cropped_page() {
+    let bytes = pdf(
+        &[
+            d("<< /Type /Catalog /Pages 2 0 R >>"),
+            d("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            d(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /CropBox [50 60 545 782] /Rotate 90 {FONT_RES} /Contents 4 0 R >>")),
+            s("", b"BT /F1 20 Tf 120 600 Td (Veli) Tj ET"),
+            d(HELV),
+        ],
+        "",
+    );
+    let dir = Dir::new("gate-rotated");
+    let ws = open(&dir.write("in.pdf", &bytes), None);
+    let src = &ws.sources[0];
+    let (lines, rotation) = crate::redact::frame_lines_with(&src.doc, src.sizes[0], 0, false).unwrap();
+    assert_eq!(rotation, 90);
+    let hit = |rects: Vec<RectPt>| {
+        let record = crate::drafts::Applied { rects, ..Default::default() };
+        crate::redact::painted_left(&src.doc.inner, 0, rotation, &record).unwrap().map(|h| h.0)
+    };
+    let letters = flat(&lines);
+    assert_eq!(letters.len(), 4);
+    let nowhere = r(300., 300., 20., 20.);
+    for c in &letters {
+        let (x0, y0) = (c.quad.ul.x.min(c.quad.lr.x), c.quad.ul.y.min(c.quad.lr.y));
+        let area = r(x0, y0, (c.quad.ul.x - c.quad.lr.x).abs(), (c.quad.ul.y - c.quad.lr.y).abs());
+        assert_eq!(hit(vec![nowhere, area]), Some(1), "{}", c.c);
+    }
+    assert_eq!(hit(vec![nowhere]), None);
 }

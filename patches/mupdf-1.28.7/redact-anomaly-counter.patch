@@ -1,5 +1,5 @@
 diff --git a/mupdf/source/pdf/pdf-op-filter.c b/mupdf/source/pdf/pdf-op-filter.c
-index bf95c43..e6656a4 100644
+index 67c3c56..cf398ad 100644
 --- a/mupdf/source/pdf/pdf-op-filter.c
 +++ b/mupdf/source/pdf/pdf-op-filter.c
 @@ -130,6 +130,12 @@ typedef struct
@@ -15,7 +15,19 @@ index bf95c43..e6656a4 100644
  	tag_record *current_tags;
  	tag_record *pending_tags;
  	pdf_resource_stack *new_rstack;
-@@ -261,6 +267,34 @@ static YA_TLS int *touched_items;
+@@ -139,6 +145,11 @@ typedef struct
+ 	int text_sent;
+ 	/* Has any marking text been removed so far this text object? */
+ 	int text_removed;
++	/* The last glyph with an advance was removed: its box and the way back into its glyph space,
++	 * for zero advance glyphs that sit on it. */
++	int base_removed;
++	fz_rect base_box;
++	fz_matrix base_inverse;
+ 	pdf_filter_options *global_options;
+ 	fz_path *path;
+ } pdf_sanitize_processor;
+@@ -261,6 +272,34 @@ static YA_TLS int *touched_items;
  static YA_TLS int touched_len;
  static YA_TLS int touched_cap;
  
@@ -50,7 +62,143 @@ index bf95c43..e6656a4 100644
  /* Caller's graphics state while its form is being instanced; consumed by the form's filter factory. */
  static YA_TLS const struct filter_gstate *inherited_gstate;
  
-@@ -1426,6 +1460,8 @@ pdf_filter_q(fz_context *ctx, pdf_processor *proc)
+@@ -882,6 +921,71 @@ sorted:{}
+ 	}
+ }
+ 
++/* Italic overhang, descenders and accented capitals of ordinary fonts stay below this. */
++#define GLYPH_REACH 0.3f
++
++/* The glyph's painted area in glyph space; 0 if it paints nothing. */
++static int
++glyph_ink_box(fz_context *ctx, fz_font *font, int gid, fz_rect *ink)
++{
++	fz_rect r = fz_empty_rect;
++
++	if (font->ft_face && font->use_glyph_bbox && gid >= 0 && gid < font->glyph_count)
++		r = fz_bound_glyph(ctx, font, gid, fz_identity); /* cached per glyph */
++	else if (font->ft_face)
++	{
++		/* Here fz_bound_glyph would give the box of the whole font. */
++		fz_path *path = fz_outline_glyph(ctx, font, gid, fz_identity);
++		if (path)
++		{
++			fz_try(ctx)
++				r = fz_bound_path(ctx, path, NULL, fz_identity);
++			fz_always(ctx)
++				fz_drop_path(ctx, path);
++			fz_catch(ctx)
++				fz_rethrow(ctx);
++		}
++	}
++	else if (font->t3lists && gid >= 0 && gid < 256 && font->t3lists[gid])
++	{
++		/* The content itself, not the box the font declares for it. */
++		fz_device *dev = fz_new_bbox_device(ctx, &r);
++		fz_try(ctx)
++		{
++			fz_run_display_list(ctx, font->t3lists[gid], dev, font->t3matrix, fz_infinite_rect, NULL);
++			fz_close_device(ctx, dev);
++		}
++		fz_always(ctx)
++			fz_drop_device(ctx, dev);
++		fz_catch(ctx)
++			fz_rethrow(ctx);
++	}
++
++	/* An infinite box is kept: such a glyph is always tested. */
++	if (!fz_is_infinite_rect(r) && r.x1 - r.x0 <= 1e-6f && r.y1 - r.y0 <= 1e-6f)
++		return 0;
++	*ink = r;
++	return 1;
++}
++
++/* A point in the removed glyph's space lies on it: within its advance, and near it across the line.
++ * A painted mark starting at the far end is over the next glyph; an origin there ends this one. */
++static int
++on_removed_base(pdf_sanitize_processor *p, fz_point at, int painted, int vertical)
++{
++	fz_rect b = p->base_box;
++	float v = vertical ? at.y : at.x;
++	float cross = vertical ? at.x : at.y;
++	float a0 = vertical ? fz_min(b.y0, b.y1) : fz_min(b.x0, b.x1);
++	float a1 = vertical ? fz_max(b.y0, b.y1) : fz_max(b.x0, b.x1);
++	float c0 = vertical ? fz_min(b.x0, b.x1) : fz_min(b.y0, b.y1);
++	float c1 = vertical ? fz_max(b.x0, b.x1) : fz_max(b.y0, b.y1);
++
++	if (cross < c0 - (c1 - c0) || cross > c1 + (c1 - c0))
++		return 0;
++	return painted ? v >= a0 && v < a1 : v > a0 && v <= a1;
++}
++
+ static int
+ filter_show_char(fz_context *ctx, pdf_sanitize_processor *p, int cid)
+ {
+@@ -934,7 +1038,62 @@ filter_show_char(fz_context *ctx, pdf_sanitize_processor *p, int cid)
+ 		}
+ 
+ 		if (p->options->text_filter)
+-			remove = p->options->text_filter(ctx, p->options->opaque, ucsbuf, ucslen, trm, ctm, bbox, gstate->pending.text.render, gstate->ca, gstate->CA);
++		{
++			fz_rect ink;
++			int painted = glyph_ink_box(ctx, fontdesc->font, p->tos.gid, &ink);
++			/* A zero advance glyph that paints, such as a combining mark, is where its paint is:
++			 * a marked area that only touches its origin does not take it. */
++			int flat = fontdesc->wmode ? bbox.y0 == bbox.y1 : bbox.x0 == bbox.x1;
++
++			fz_matrix shown = fz_concat(trm, ctm);
++
++			if (flat && p->base_removed)
++			{
++				fz_point at = painted ? fz_make_point((ink.x0 + ink.x1) / 2, (ink.y0 + ink.y1) / 2) : fz_make_point(0, 0);
++				at = fz_transform_point(fz_transform_point(at, shown), p->base_inverse);
++				remove = on_removed_base(p, at, painted, fontdesc->wmode);
++			}
++			if (!remove && !(flat && painted))
++				remove = p->options->text_filter(ctx, p->options->opaque, ucsbuf, ucslen, trm, ctm, bbox, gstate->pending.text.render, gstate->ca, gstate->CA);
++			if (!remove && painted)
++			{
++				float x = (ink.x0 + ink.x1) / 2;
++				float y = (ink.y0 + ink.y1) / 2;
++				/* A marked area holding the centre of the paint takes the glyph. */
++				remove = p->options->text_filter(ctx, p->options->opaque, ucsbuf, ucslen, trm, ctm,
++					fz_make_rect(x, y, x, y), gstate->pending.text.render, gstate->ca, gstate->CA);
++				if (!remove)
++				{
++					/* The box the callee tests: a tenth off each side. A negative width turns it around. */
++					float x0 = bbox.x0 + (bbox.x1 - bbox.x0) / 10;
++					float x1 = bbox.x1 - (bbox.x1 - bbox.x0) / 10;
++					float y0 = bbox.y0 + (bbox.y1 - bbox.y0) / 10;
++					float y1 = bbox.y1 - (bbox.y1 - bbox.y0) / 10;
++					float reach = fz_max(
++						fz_max(fz_min(x0, x1) - ink.x0, ink.x1 - fz_max(x0, x1)),
++						fz_max(fz_min(y0, y1) - ink.y0, ink.y1 - fz_max(y0, y1)));
++					/* A glyph painted mostly outside that box, or reaching more than GLYPH_REACH em past it,
++					 * is also judged by the whole painted area. */
++					if (!(x > x0 && x < x1 && y > y0 && y < y1) || reach > GLYPH_REACH)
++					{
++						/* The callee takes a tenth off each side; grow the box so it gets all of it. */
++						if (!fz_is_infinite_rect(ink))
++						{
++							float dx = (ink.x1 - ink.x0) / 8;
++							float dy = (ink.y1 - ink.y0) / 8;
++							ink = fz_make_rect(ink.x0 - dx, ink.y0 - dy, ink.x1 + dx, ink.y1 + dy);
++						}
++						remove = p->options->text_filter(ctx, p->options->opaque, ucsbuf, ucslen, trm, ctm, ink, gstate->pending.text.render, gstate->ca, gstate->CA);
++					}
++				}
++			}
++			if (!flat)
++			{
++				p->base_removed = remove;
++				p->base_box = bbox;
++				p->base_inverse = fz_invert_matrix(shown);
++			}
++		}
+ 		if (p->options->culler && !remove)
+ 		{
+ 			ctm = fz_concat(trm, ctm);
+@@ -1426,6 +1585,8 @@ pdf_filter_q(fz_context *ctx, pdf_processor *proc)
  {
  	pdf_sanitize_processor *p = (pdf_sanitize_processor*)proc;
  
@@ -59,7 +207,7 @@ index bf95c43..e6656a4 100644
  	filter_push(ctx, p);
  }
  
-@@ -2063,6 +2099,14 @@ pdf_filter_Q(fz_context *ctx, pdf_processor *proc)
+@@ -2063,6 +2224,14 @@ pdf_filter_Q(fz_context *ctx, pdf_processor *proc)
  {
  	pdf_sanitize_processor *p = (pdf_sanitize_processor*)proc;
  
@@ -74,7 +222,7 @@ index bf95c43..e6656a4 100644
  	filter_flush(ctx, p, FLUSH_OP | FLUSH_TEXT);
  	if (p->in_BT)
  		pdf_filter_ET(ctx, proc);
-@@ -2222,6 +2266,7 @@ pdf_filter_TJ(fz_context *ctx, pdf_processor *proc, pdf_obj *array)
+@@ -2222,6 +2391,7 @@ pdf_filter_TJ(fz_context *ctx, pdf_processor *proc, pdf_obj *array)
  	if (fz_is_empty_rect(p->gstate->clip_rect))
  		return;
  
@@ -82,7 +230,7 @@ index bf95c43..e6656a4 100644
  	filter_show_text(ctx, p, array);
  }
  
-@@ -2233,6 +2278,7 @@ pdf_filter_Tj(fz_context *ctx, pdf_processor *proc, char *str, size_t len)
+@@ -2233,6 +2403,7 @@ pdf_filter_Tj(fz_context *ctx, pdf_processor *proc, char *str, size_t len)
  	if (fz_is_empty_rect(p->gstate->clip_rect))
  		return;
  
@@ -90,7 +238,7 @@ index bf95c43..e6656a4 100644
  	filter_show_string(ctx, p, (unsigned char *)str, len);
  }
  
-@@ -2245,6 +2291,7 @@ pdf_filter_squote(fz_context *ctx, pdf_processor *proc, char *str, size_t len)
+@@ -2245,6 +2416,7 @@ pdf_filter_squote(fz_context *ctx, pdf_processor *proc, char *str, size_t len)
  	if (fz_is_empty_rect(p->gstate->clip_rect))
  		return;
  
@@ -98,7 +246,7 @@ index bf95c43..e6656a4 100644
  	/* yadatas: keep the leading from TD, which sets only gstate->leading. */
  	pdf_tos_newline(&p->tos, p->gstate->leading); /* yadatas: ' */
  	filter_show_string(ctx, p, (unsigned char *)str, len);
-@@ -2260,6 +2307,7 @@ pdf_filter_dquote(fz_context *ctx, pdf_processor *proc, float aw, float ac, char
+@@ -2260,6 +2432,7 @@ pdf_filter_dquote(fz_context *ctx, pdf_processor *proc, float aw, float ac, char
  	if (fz_is_empty_rect(p->gstate->clip_rect))
  		return;
  
@@ -106,7 +254,7 @@ index bf95c43..e6656a4 100644
  	p->gstate->pending.text.word_space = aw;
  	p->gstate->pending.text.char_space = ac;
  	/* yadatas: keep the leading from TD, as in pdf_filter_squote. */
-@@ -2711,6 +2759,8 @@ pdf_filter_Do_form(fz_context *ctx, pdf_processor *proc, const char *name, pdf_o
+@@ -2711,6 +2884,8 @@ pdf_filter_Do_form(fz_context *ctx, pdf_processor *proc, const char *name, pdf_o
  	if (fz_is_empty_rect(p->gstate->clip_rect))
  		return;
  
@@ -115,7 +263,7 @@ index bf95c43..e6656a4 100644
  	filter_flush(ctx, p, FLUSH_ALL);
  
  	/* A form inherits the text state at Do, so send it first. */
-@@ -2732,6 +2782,7 @@ pdf_filter_Do_form(fz_context *ctx, pdf_processor *proc, const char *name, pdf_o
+@@ -2732,6 +2907,7 @@ pdf_filter_Do_form(fz_context *ctx, pdf_processor *proc, const char *name, pdf_o
  		create_resource_name(ctx, p, PDF_NAME(XObject), "Fm", buf, sizeof buf);
  		transform = fz_concat(p->gstate->sent.ctm, p->transform);
  		/* Each use of a form gets its own copy, so the caller's text state can be used to filter it. */
@@ -123,7 +271,7 @@ index bf95c43..e6656a4 100644
  		inherited_gstate = p->gstate;
  		fz_try(ctx)
  			new_xobj = pdf_filter_xobject_instance(ctx, xobj, p->new_rstack->resources, transform, p->global_options, NULL);
-@@ -2916,6 +2967,15 @@ pdf_filter_EX(fz_context *ctx, pdf_processor *proc)
+@@ -2916,6 +3092,15 @@ pdf_filter_EX(fz_context *ctx, pdf_processor *proc)
  		p->super.chain->op_EX(ctx, p->super.chain);
  }
  
@@ -139,7 +287,7 @@ index bf95c43..e6656a4 100644
  static void
  pdf_filter_END(fz_context *ctx, pdf_processor *proc)
  {
-@@ -3145,8 +3205,11 @@ pdf_new_sanitize_filter(
+@@ -3145,8 +3330,11 @@ pdf_new_sanitize_filter(
  	proc->super.op_gs_UseBlackPtComp = pdf_filter_gs_UseBlackPtComp;
  
  	proc->super.op_END = pdf_filter_END;
@@ -152,7 +300,7 @@ index bf95c43..e6656a4 100644
  	if (structparents != -1)
  		proc->structarray = pdf_keep_obj(ctx, pdf_lookup_number(ctx, pdf_dict_getp(ctx, pdf_trailer(ctx, doc), "Root/StructTreeRoot/ParentTree"), structparents));
 diff --git a/wrapper/pdf_document.c b/wrapper/pdf_document.c
-index 99fa122..b1bd63f 100644
+index d5733c0..f51b848 100644
 --- a/wrapper/pdf_document.c
 +++ b/wrapper/pdf_document.c
 @@ -606,6 +606,13 @@ fz_buffer *mupdf_pdf_redact_touched_take(fz_context *ctx, mupdf_error_t **errptr
@@ -169,3 +317,210 @@ index 99fa122..b1bd63f 100644
  int pdf_page_touched_keys(fz_context *ctx, pdf_document *doc, int page, const int *items, int n);
  
  int mupdf_pdf_page_touched_keys(fz_context *ctx, pdf_document *doc, int page, const int *items, int n, mupdf_error_t **errptr)
+@@ -619,3 +626,206 @@ fz_buffer *mupdf_pdf_page_accessibility_keys(fz_context *ctx, pdf_document *doc,
+ {
+     TRY_CATCH(fz_buffer*, NULL, pdf_page_accessibility_keys(ctx, doc, page, structure));
+ }
++
++/* A device that looks for a glyph whose paint lies in a marked area, using the text the interpreter draws. */
++typedef struct
++{
++    fz_device super;
++    const fz_rect *areas;
++    int count;
++    fz_rect all;
++    int hit; /* 1 based area index, 0 if none; negative if marking a wider area would not help */
++    int mask;
++    int tile;
++} yadatas_gate;
++
++/* The painted area of a glyph in glyph space; 0 if it paints nothing. */
++static int yadatas_gate_ink(fz_context *ctx, fz_font *font, int gid, fz_rect *ink)
++{
++    fz_rect r = fz_empty_rect;
++
++    if (font->ft_face)
++    {
++        fz_path *path = fz_outline_glyph(ctx, font, gid, fz_identity);
++        if (path)
++        {
++            fz_try(ctx)
++                r = fz_bound_path(ctx, path, NULL, fz_identity);
++            fz_always(ctx)
++                fz_drop_path(ctx, path);
++            fz_catch(ctx)
++                fz_rethrow(ctx);
++        }
++    }
++    else if (font->t3lists && gid < 256 && font->t3lists[gid])
++    {
++        fz_device *dev = fz_new_bbox_device(ctx, &r);
++        fz_try(ctx)
++        {
++            fz_run_display_list(ctx, font->t3lists[gid], dev, font->t3matrix, fz_infinite_rect, NULL);
++            fz_close_device(ctx, dev);
++        }
++        fz_always(ctx)
++            fz_drop_device(ctx, dev);
++        fz_catch(ctx)
++            fz_rethrow(ctx);
++    }
++
++    if (!fz_is_infinite_rect(r) && r.x1 - r.x0 <= 1e-6f && r.y1 - r.y0 <= 1e-6f)
++        return 0;
++    *ink = r;
++    return 1;
++}
++
++static void yadatas_gate_text(fz_context *ctx, fz_device *dev, const fz_text *text, fz_matrix ctm)
++{
++    yadatas_gate *gate = (yadatas_gate *)dev;
++    const fz_text_span *span;
++    int i, a;
++
++    /* Inside a pattern tile the positions are not those on the page. */
++    if (gate->tile)
++        return;
++    for (span = text->head; span; span = span->next)
++    {
++        for (i = 0; i < span->len && !gate->hit; i++)
++        {
++            fz_matrix m = span->trm;
++            fz_rect ink, r;
++            fz_point centre;
++            int large;
++            float em, adv;
++            fz_point origin;
++
++            if (span->items[i].gid < 0)
++                continue;
++            m.e = span->items[i].x;
++            m.f = span->items[i].y;
++            m = fz_concat(m, ctm);
++            /* A glyph more than 4 em from every area is not looked at. A Type 3 glyph may paint anywhere. */
++            em = fz_matrix_expansion(m);
++            origin = fz_transform_point_xy(0, 0, m);
++            if (!span->font->t3procs && (origin.x < gate->all.x0 - 4 * em || origin.x > gate->all.x1 + 4 * em ||
++                    origin.y < gate->all.y0 - 4 * em || origin.y > gate->all.y1 + 4 * em))
++                continue;
++            if (!yadatas_gate_ink(ctx, span->font, span->items[i].gid, &ink))
++                continue;
++            if (fz_is_infinite_rect(ink))
++            {
++                gate->hit = -1;
++                return;
++            }
++            /* The centre says nothing about paint spread wider than any letter: there the whole box counts. */
++            large = ink.x1 - ink.x0 > 3 || ink.y1 - ink.y0 > 3;
++            centre = fz_transform_point_xy((ink.x0 + ink.x1) / 2, (ink.y0 + ink.y1) / 2, m);
++            r = fz_transform_rect(ink, m);
++            for (a = 0; a < gate->count && !gate->hit; a++)
++            {
++                fz_rect m_a = gate->areas[a];
++                if (large
++                    ? r.x0 <= m_a.x1 && r.x1 >= m_a.x0 && r.y0 <= m_a.y1 && r.y1 >= m_a.y0
++                    : centre.x >= m_a.x0 && centre.x <= m_a.x1 && centre.y >= m_a.y0 && centre.y <= m_a.y1)
++                {
++                    /* Widening the area helps only where the glyph's own box is near it. */
++                    fz_rect box;
++                    adv = fz_advance_glyph(ctx, span->font, span->items[i].gid, span->wmode);
++                    box = fz_transform_rect(fz_make_rect(0, 0, span->wmode ? 0 : adv, span->wmode ? adv : 0), m);
++                    box = fz_make_rect(box.x0 - em, box.y0 - em, box.x1 + em, box.y1 + em);
++                    gate->hit = !gate->mask && box.x0 <= m_a.x1 && box.x1 >= m_a.x0 && box.y0 <= m_a.y1 && box.y1 >= m_a.y0
++                        ? a + 1 : -(a + 1);
++                }
++            }
++        }
++    }
++}
++
++static void yadatas_gate_fill(fz_context *ctx, fz_device *dev, const fz_text *text, fz_matrix ctm,
++    fz_colorspace *cs, const float *color, float alpha, fz_color_params params)
++{
++    yadatas_gate_text(ctx, dev, text, ctm);
++}
++
++static void yadatas_gate_stroke(fz_context *ctx, fz_device *dev, const fz_text *text, const fz_stroke_state *stroke,
++    fz_matrix ctm, fz_colorspace *cs, const float *color, float alpha, fz_color_params params)
++{
++    yadatas_gate_text(ctx, dev, text, ctm);
++}
++
++static void yadatas_gate_clip(fz_context *ctx, fz_device *dev, const fz_text *text, fz_matrix ctm, fz_rect scissor)
++{
++    yadatas_gate_text(ctx, dev, text, ctm);
++}
++
++static void yadatas_gate_clip_stroke(fz_context *ctx, fz_device *dev, const fz_text *text, const fz_stroke_state *stroke,
++    fz_matrix ctm, fz_rect scissor)
++{
++    yadatas_gate_text(ctx, dev, text, ctm);
++}
++
++static void yadatas_gate_begin_mask(fz_context *ctx, fz_device *dev, fz_rect area, int luminosity,
++    fz_colorspace *cs, const float *bc, fz_color_params params)
++{
++    ((yadatas_gate *)dev)->mask++;
++}
++
++static void yadatas_gate_end_mask(fz_context *ctx, fz_device *dev, fz_function *fn)
++{
++    ((yadatas_gate *)dev)->mask--;
++}
++
++static int yadatas_gate_begin_tile(fz_context *ctx, fz_device *dev, fz_rect area, fz_rect view, float xstep, float ystep,
++    fz_matrix ctm, int id, int doc_id)
++{
++    ((yadatas_gate *)dev)->tile++;
++    return 0;
++}
++
++static void yadatas_gate_end_tile(fz_context *ctx, fz_device *dev)
++{
++    ((yadatas_gate *)dev)->tile--;
++}
++
++static int yadatas_painted_glyph_in(fz_context *ctx, pdf_document *doc, int number, const fz_rect *areas, int count)
++{
++    pdf_page *page = pdf_load_page(ctx, doc, number);
++    yadatas_gate *gate = NULL;
++    int hit = 0;
++
++    fz_var(gate);
++    fz_try(ctx)
++    {
++        gate = fz_new_derived_device(ctx, yadatas_gate);
++        gate->super.fill_text = yadatas_gate_fill;
++        gate->super.stroke_text = yadatas_gate_stroke;
++        gate->super.clip_text = yadatas_gate_clip;
++        gate->super.clip_stroke_text = yadatas_gate_clip_stroke;
++        gate->super.ignore_text = yadatas_gate_text;
++        gate->super.begin_tile = yadatas_gate_begin_tile;
++        gate->super.end_tile = yadatas_gate_end_tile;
++        gate->areas = areas;
++        gate->count = count;
++        gate->all = areas[0];
++        for (hit = 1; hit < count; hit++)
++            gate->all = fz_union_rect(gate->all, areas[hit]);
++        hit = 0;
++        gate->super.begin_mask = yadatas_gate_begin_mask;
++        gate->super.end_mask = yadatas_gate_end_mask;
++        /* No usage, as in the unreachable text probe: layers hidden on screen but printed are seen too. */
++        pdf_run_page_contents_with_usage(ctx, page, &gate->super, fz_identity, NULL, NULL);
++        fz_close_device(ctx, &gate->super);
++        hit = gate->hit;
++    }
++    fz_always(ctx)
++    {
++        fz_drop_device(ctx, (fz_device *)gate);
++        fz_drop_page(ctx, (fz_page *)page);
++    }
++    fz_catch(ctx)
++        fz_rethrow(ctx);
++    return hit;
++}
++
++int mupdf_pdf_painted_glyph_in(fz_context *ctx, pdf_document *doc, int number, const fz_rect *areas, int count, mupdf_error_t **errptr)
++{
++    TRY_CATCH(int, 0, yadatas_painted_glyph_in(ctx, doc, number, areas, count));
++}

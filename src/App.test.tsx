@@ -1326,6 +1326,7 @@ describe("redaction mode", () => {
     ["imageText", "Bu alandaki yazı bir görüntü; yalnız metin silinemez. Beyaz ya da siyah dolgu seçin."],
     ["clipText", "Bu alandaki metin bir görselin biçimini oluşturuyor; yalnız metin silinemez."],
     ["unreachableText", "Bu alandaki metin silinemeyen bir katmanda."],
+    ["partialLetter", "İşaret bir harfin yalnız bir kısmını kaplıyor olabilir. Alanı, harfi tümüyle içine alacak biçimde genişletip yeniden deneyin."],
   ] as const)("shows the %s refusal and highlights the offending draft", async (reason, message) => {
     const refused = { ...draft, id: draft.id + 1, fill: "textOnly" } satisfies DraftView;
     docs.a = { ...docs.a, drafts: 2 };
@@ -4154,8 +4155,8 @@ describe("Filigran ve sayfa bilgisi", () => {
       fireEvent.blur(pct);
       expect(pct).toHaveValue("75%");
       fireEvent.click(panel.getByRole("button", { name: "Vazgeç" }));
-      expect(pct).toHaveValue("75%");
-      expect(canvas.querySelector(".page")).toHaveStyle({ width: "595px" });
+      expect(pct).toHaveValue("150%");
+      expect(canvas.querySelector(".page")).toHaveStyle({ width: "1190px" });
       fireEvent.change(pct, { target: { value: "150" } });
       fireEvent.keyDown(pct, { key: "Enter" });
       await userEvent.click(screen.getByRole("button", { name: "Tüm araçlar" }));

@@ -37,7 +37,7 @@ Kurulum dosyası (`Yadatas_..._x64-setup.exe`) imzasızdır; Windows SmartScreen
 
 ## Gizlilik
 
-Yadataş ağ bağlantısı kurmaz: belgeleriniz bilgisayarınızdan çıkmaz, uygulama kendiliğinden bir şey indirmez ya da göndermez. Markdown'daki web resimleri yüklenmez. Bir PDF'teki web bağlantısına tıklarsanız adres varsayılan tarayıcınızda açılır; bunu Ayarlar'dan kapatabilirsiniz. OCR ve Office → PDF de bilgisayarınızdaki Windows ve Office bileşenleriyle çalışır.
+Yadataş belgelerinizi hiçbir yere göndermez ve kendisi bağlantı kurmaz. Ekranı çizen Windows bileşeni (Microsoft WebView2) Microsoft'a kendiliğinden bağlanabilir. Markdown'daki web resimleri yüklenmez. Bir PDF'teki web bağlantısına tıklarsanız adres varsayılan tarayıcınızda açılır; bunu Ayarlar'dan kapatabilirsiniz. OCR ve Office → PDF de bilgisayarınızdaki Windows ve Office bileşenleriyle çalışır.
 
 ## Gereksinimler
 
