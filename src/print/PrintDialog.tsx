@@ -200,7 +200,7 @@ export function PrintDialog({ doc, fileName, currentPage, printPrinter, printCol
     </Dialog>;
   }
   const disabled = !listenerReady || !printer || !paper || !selected.ok || !pages.length || !caps || settingsBusy;
-  return <div className="dlg-scrim pr-scrim"><section className="pr-dlg glass" role="dialog" aria-modal="true" aria-label={t("print.title")} ref={box} tabIndex={-1} onKeyDown={(e) => {
+  return <div className="dlg-scrim"><section className="pr-dlg glass" role="dialog" aria-modal="true" aria-label={t("print.title")} ref={box} tabIndex={-1} onKeyDown={(e) => {
     if (e.key !== "Tab") return;
     const items = [...e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),[role="radio"][tabindex="0"]')];
     const first = items[0], last = items[items.length - 1];

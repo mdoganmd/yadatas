@@ -226,6 +226,8 @@ struct Ctx<'a> {
     over_budget: bool,
     /// Son sıfırlamadan beri görülen en küçük `startOffset` (üst düzey blokların yerini bulmak için).
     first_start: Option<usize>,
+    /// ListId başına açık düzeyler: (ListLevel, sayaç), düzeye göre artan.
+    counters: HashMap<String, Vec<(usize, usize)>>,
 }
 
 impl Ctx<'_> {
@@ -266,10 +268,12 @@ impl Ctx<'_> {
             family: n.attr("family").map(str::to_string).or_else(|| st.family.clone()),
             color: n.attr("foreground").and_then(|v| v.trim().parse::<i64>().ok()).map(|c| (c as u32) & 0xff_ffff),
         };
-        if kind == RunKind::Tab {
+        if kind == RunKind::Tab && raw.is_empty() {
             out.push(mk(&raw, kind));
             return;
         }
+        // `tab` öğesi sekmeden fazlasını kapsıyorsa o metin de kaybolmaz.
+        let kind = if kind == RunKind::Tab { RunKind::Text } else { kind };
         for (k, piece) in raw.split('\t').enumerate() {
             if k > 0 {
                 out.push(mk("\t", RunKind::Tab));
@@ -280,14 +284,49 @@ impl Ctx<'_> {
         }
     }
 
+    /// Liste paragrafının imi; numaralıysa sayacı ilerletir.
+    // shortcut: iç içe düzeyler, z'den sonraki harfler ve madde imleri resmi editörde doğrulanmadı.
+    fn marker(&mut self, p: &Node) -> Option<String> {
+        if p.flag("Bulleted") == Some(true) {
+            let glyph = match p.attr("BulletType").and_then(|t| t.strip_prefix("BULLET_TYPE_")) {
+                Some("RECTANGLE") => "■",
+                Some("ARROW") => "➤",
+                Some("DIAMOND") => "◆",
+                Some("DIAMOND_2") => "◊",
+                Some("TRIANGLE") => "▲",
+                Some("RECTANGLE_D") => "□",
+                _ => "•",
+            };
+            return Some(glyph.to_string());
+        }
+        if p.flag("Numbered") != Some(true) {
+            return None;
+        }
+        let level = p.uint("ListLevel").unwrap_or(1);
+        let stack = self.counters.entry(p.attr("ListId").unwrap_or("").to_string()).or_default();
+        while stack.last().is_some_and(|l| l.0 > level) {
+            stack.pop();
+        }
+        let n = match stack.last_mut() {
+            Some(l) if l.0 == level => {
+                l.1 += 1;
+                l.1
+            }
+            _ => {
+                stack.push((level, 1));
+                1
+            }
+        };
+        Some(number_marker(p.attr("NumberType").unwrap_or(""), n))
+    }
+
     fn paragraph(&mut self, p: &Node) -> Vec<Block> {
-        let mut tab_stops: Vec<f32> = p
-            .attr("TabSet")
-            .map(|t| t.split(',').filter_map(|s| s.split(':').next()?.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && (0.0..=5000.0).contains(v)).collect())
-            .unwrap_or_default();
-        tab_stops.sort_by(f32::total_cmp);
+        let mut tab_stops: Vec<(f32, Align)> = p.attr("TabSet").map(|t| t.split(',').filter_map(tab_stop).collect()).unwrap_or_default();
+        tab_stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut marker = self.marker(p);
         let align = align_of(p);
-        let new = |runs| Paragraph {
+        let mut new = |runs| Paragraph {
+            marker: marker.take(),
             align,
             left_indent: p.clamped("LeftIndent", -5000.0, 5000.0).unwrap_or(0.0),
             right_indent: p.clamped("RightIndent", -5000.0, 5000.0).unwrap_or(0.0),
@@ -333,6 +372,64 @@ impl Ctx<'_> {
     }
 }
 
+/// `konum:hizalama:dolgu`; hizalama javax.swing.text.TabStop değeridir (1 sağ, 2 orta, diğerleri sol).
+/// Ondalık durak (4) sağ durak gibi yaklaşık dizilir.
+fn tab_stop(s: &str) -> Option<(f32, Align)> {
+    let mut parts = s.split(':');
+    let pos = parts.next()?.trim().parse::<f32>().ok().filter(|v| (0.0..=5000.0).contains(v))?;
+    let align = match parts.next().map(str::trim) {
+        Some("1" | "4") => Align::Right,
+        Some("2") => Align::Center,
+        _ => Align::Left,
+    };
+    Some((pos, align))
+}
+
+fn number_marker(kind: &str, n: usize) -> String {
+    let kind = kind.strip_prefix("NUMBER_TYPE_").unwrap_or("");
+    let text = if kind.starts_with("CHAR_SMALL") {
+        letters(n)
+    } else if kind.starts_with("CHAR_BIG") {
+        letters(n).to_uppercase()
+    } else if kind.starts_with("ROMAN_SMALL") {
+        roman(n)
+    } else if kind.starts_with("ROMAN_BIG") {
+        roman(n).to_uppercase()
+    } else if kind.starts_with("NUMBER") {
+        n.to_string()
+    } else {
+        return format!("{n}.");
+    };
+    let suffix = if kind.ends_with("_PARENTHESIS") { ")" } else if kind.ends_with("_TRE") { "-" } else { "." };
+    text + suffix
+}
+
+/// a … z, aa, ab …
+fn letters(mut n: usize) -> String {
+    let mut out = Vec::new();
+    while n > 0 {
+        n -= 1;
+        out.push(b'a' + (n % 26) as u8);
+        n /= 26;
+    }
+    out.iter().rev().map(|&b| b as char).collect()
+}
+
+fn roman(mut n: usize) -> String {
+    // 3999'dan büyüğü ondalık yazılır: kötü niyetli dosyada im sınırsız uzamasın.
+    if n > 3999 {
+        return n.to_string();
+    }
+    let mut out = String::new();
+    for (value, digit) in [(1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")] {
+        while n >= value {
+            out.push_str(digit);
+            n -= value;
+        }
+    }
+    out
+}
+
 /// Bozuk ya da boş resim belgeyi düşürmez: yerine bir şey konmaz.
 fn image(n: &Node, align: Align) -> Option<Block> {
     let png = b64(n.attr("imageData")?);
@@ -346,7 +443,11 @@ fn header_footer(n: &Node, ctx: &mut Ctx) -> HeaderFooter {
         size: n.num("pageNumber-fontSize").unwrap_or(11.0),
         separator: n.attr("pageNumber-seperator").unwrap_or("/").to_string(),
     });
-    HeaderFooter { start_page: n.num("startPage").map_or(1, |v| v.max(1.0) as u32), blocks: ctx.blocks_of(n), page_number }
+    // Üst ve alt bilgideki listeler gövdenin sayacını ilerletmez.
+    let body_counters = std::mem::take(&mut ctx.counters);
+    let blocks = ctx.blocks_of(n);
+    ctx.counters = body_counters;
+    HeaderFooter { start_page: n.num("startPage").map_or(1, |v| v.max(1.0) as u32), blocks, page_number }
 }
 
 /// UTF-8 ya da BOM'lu UTF-16; geçersiz bayt sessizce değiştirilmez.
@@ -358,7 +459,7 @@ pub(crate) fn parse_content_bytes(b: &[u8]) -> Result<UdfContent, CoreError> {
             if r.len() % 2 != 0 {
                 return Err(CoreError::UdfOpenFailed);
             }
-            let u: Vec<u16> = r.chunks_exact(2).map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }).collect();
+            let u: Vec<u16> = r.as_chunks::<2>().0.iter().map(|&c| if le { u16::from_le_bytes(c) } else { u16::from_be_bytes(c) }).collect();
             owned = String::from_utf16(&u).map_err(|_| CoreError::UdfOpenFailed)?;
             &owned
         }
@@ -407,6 +508,7 @@ pub(crate) fn parse_content(xml: &str) -> Result<UdfContent, CoreError> {
         budget: text.len().saturating_mul(4).saturating_add(1_000_000),
         over_budget: false,
         first_start: None,
+        counters: HashMap::new(),
     };
     let (mut items, mut header, mut footer): (Vec<(Option<usize>, Block)>, _, _) = (Vec::new(), None, None);
     for k in elements.map(|e| e.kids.as_slice()).unwrap_or_default() {

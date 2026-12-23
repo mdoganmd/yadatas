@@ -548,7 +548,24 @@ fn killed_office_is_gone_before_next_file() {
     }
     let before = office_procs();
     let t = Tmp::new("killwait");
-    let r = run(&stage(&t, &["sunum.pptx", "sunum.pptx"]), Duration::from_secs(1));
+    // Dönüşüm (~25-35 sn) sınırdan kat kat uzun, PowerPoint'in açılışı (~1 sn) kat kat kısa olmalı.
+    let inputs = stage(&t, &["uzun-sunu.pptx", "uzun-sunu.pptx"]);
+    let done = AtomicBool::new(false);
+    let (r, seen) = std::thread::scope(|s| {
+        // Yalnız izler: PowerPoint gerçekten başlamamışsa zaman aşımı bir şey kanıtlamaz.
+        let watch = s.spawn(|| {
+            let mut seen = BTreeSet::new();
+            while !done.load(Relaxed) {
+                seen.extend(office_procs().difference(&before).filter(|(n, _)| n == "POWERPNT.EXE").cloned());
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            seen
+        });
+        let r = run(&inputs, Duration::from_secs(5));
+        done.store(true, Relaxed);
+        (r, watch.join().unwrap())
+    });
+    assert_eq!(seen.len(), 2, "iki dosyada da PowerPoint başlamalıydı: {seen:?}");
     assert_eq!(codes(&r), vec!["office_timeout", "office_timeout"]);
     assert_no_new_office(&before);
 }

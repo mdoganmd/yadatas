@@ -71,12 +71,6 @@ fn name(o: &PdfObject, k: &str) -> String {
     String::from_utf8(o.get_dict(k).unwrap().unwrap().as_name().unwrap()).unwrap()
 }
 
-/// `/ColorSpace [/ICCBased <akış>]` içindeki bileşen sayısı.
-fn icc_n(im: &PdfObject) -> i32 {
-    let cs = im.get_dict("ColorSpace").unwrap().unwrap();
-    int(&cs.get_array(1).unwrap().unwrap(), "N")
-}
-
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.01
 }
@@ -98,8 +92,8 @@ fn build_writes_pages_in_order_with_sizes() {
     }
     assert_eq!(name(&page_image(&doc, 0), "Filter"), "DCTDecode");
     assert_eq!(name(&page_image(&doc, 1), "Filter"), "DCTDecode");
-    assert_eq!(icc_n(&page_image(&doc, 0)), 3);
-    assert_eq!(icc_n(&page_image(&doc, 1)), 1);
+    assert_eq!(name(&page_image(&doc, 0), "ColorSpace"), "DeviceRGB");
+    assert_eq!(name(&page_image(&doc, 1), "ColorSpace"), "DeviceGray");
     // Yerleşim: sayfa kutusundan hesaplanan `cm` dizisi (A4'te ortalı, Own'da kutuyu doldurur).
     for (i, p) in pages.iter().enumerate().take(2) {
         let (_, (x, y, w, h)) = page_size_pt_for(&p.quad, &p.adjust, p.orig);

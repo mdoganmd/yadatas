@@ -1,145 +1,23 @@
---- a/mupdf/source/pdf/pdf-image-rewriter.c
-+++ b/mupdf/source/pdf/pdf-image-rewriter.c
-@@ -441,14 +441,15 @@
- 	if (!pix->colorspace)
- 		return NULL;
- 
--	if (!fz_colorspace_is_cmyk(ctx, pix->colorspace) &&
--		!fz_colorspace_is_gray(ctx, pix->colorspace) &&
--		!fz_colorspace_is_rgb(ctx, pix->colorspace))
--	{
--		/* We're going to need to convert colorspace. */
--		/* It's not gray, so we need a color space - pick rgb. */
--		pix = rgb = fz_convert_pixmap(ctx, pix, fz_device_rgb(ctx), NULL, NULL, fz_default_color_params, 0);
--		*cs = fz_device_rgb(ctx);
-+	if (pix->colorspace != fz_device_gray(ctx) &&
-+		pix->colorspace != fz_device_rgb(ctx) &&
-+		pix->colorspace != fz_device_cmyk(ctx))
-+	{
-+		/* PDF renk uzayı JPEG bileşenleriyle eşleşmeli. */
-+		/* ICC gri DeviceGray olur, kalibrasyon profili korunmaz. */
-+		fz_colorspace *target = fz_colorspace_is_gray(ctx, pix->colorspace) ? fz_device_gray(ctx) : fz_device_rgb(ctx);
-+		pix = rgb = fz_convert_pixmap(ctx, pix, target, NULL, NULL, fz_default_color_params, 0);
-+		*cs = target;
- 	}
- 
- 	fz_var(cbuf);
-@@ -711,6 +712,12 @@
- 
- 	/* FIXME: We don't recompress im_obj->mask! */
- 
-+	/* Atlanan görseller de DPI listesinde bir yer tutar. */
-+	if (im_obj == NULL)
-+		dpi = dpi_from_ctm(ctm, (*image)->w, (*image)->h);
-+	else
-+		dpi = uilist->img[ilist->uimg[info->which++]].dpi;
-+
- 	/* Can't recompress colorkeyed images, currently. */
- 	if ((*image)->use_colorkey)
- 		return;
-@@ -725,13 +732,17 @@
- 	if (fz_colorspace_is_device_n(ctx, (*image)->colorspace))
- 		return;
- 
--	if (im_obj == NULL)
--		dpi = dpi_from_ctm(ctm, (*image)->w, (*image)->h);
--	else
--		dpi = uilist->img[ilist->uimg[info->which++]].dpi;
-+	if ((*image)->bpc == 1 &&
-+		info->opts->bitonal_image_recompress_method == FZ_RECOMPRESS_NEVER)
-+		return;
- 
- 	/* What sort of image is this? */
- 	pix = fz_get_pixmap_from_image(ctx, *image, NULL, NULL, NULL, NULL);
-+	if (pix->alpha)
-+	{
-+		fz_drop_pixmap(ctx, pix);
-+		return;
-+	}
- 	type = classify_pixmap(ctx, pix);
- 
- 	/* get_pixmap "helpfully" inverts imagemasks. So put them back. */
-@@ -863,7 +874,6 @@
- 	pdf_filter_options options = { 0 };
- 	pdf_filter_factory list[2] = { 0 };
- 	pdf_color_filter_options copts = { 0 };
--	pdf_annot *annot;
- 
- 	copts.opaque = info;
- 	copts.color_rewrite = NULL;
-@@ -878,11 +888,6 @@
- 	fz_try(ctx)
- 	{
- 		pdf_filter_page_contents(ctx, doc, page, &options);
--
--		for (annot = pdf_first_annot(ctx, page); annot != NULL; annot = pdf_next_annot(ctx, annot))
--			pdf_filter_annot_contents(ctx, doc, annot, &options);
--		for (annot = pdf_first_widget(ctx, page); annot != NULL; annot = pdf_next_annot(ctx, annot))
--			pdf_filter_annot_contents(ctx, doc, annot, &options);
- 	}
- 	fz_always(ctx)
- 		fz_drop_page(ctx, &page->super);
-@@ -897,7 +902,6 @@
- 	pdf_filter_options options = { 0 };
- 	pdf_filter_factory list[2] = { 0 };
- 	pdf_color_filter_options copts = { 0 };
--	pdf_annot *annot;
- 
- 	copts.opaque = info;
- 	copts.color_rewrite = NULL;
-@@ -911,11 +915,6 @@
- 	fz_try(ctx)
- 	{
- 		pdf_filter_page_contents(ctx, doc, page, &options);
--
--		for (annot = pdf_first_annot(ctx, page); annot != NULL; annot = pdf_next_annot(ctx, annot))
--			pdf_filter_annot_contents(ctx, doc, annot, &options);
--		for (annot = pdf_first_widget(ctx, page); annot != NULL; annot = pdf_next_annot(ctx, annot))
--			pdf_filter_annot_contents(ctx, doc, annot, &options);
- 	}
- 	fz_always(ctx)
- 		fz_drop_page(ctx, &page->super);
-@@ -944,18 +943,22 @@
- 		opts->gray_lossless_image_recompress_method == FZ_RECOMPRESS_NEVER)
- 		return;
- 
--	/* Pass 1: Gather information */
--	for (i = 0; i < n; i++)
--	{
--		gather_image_info(ctx, doc, i, &info);
--	}
--
--	/* Pass 2: Resample as required */
--	for (i = 0; i < n; i++)
--	{
--		rewrite_image_info(ctx, doc, i, &info);
--	}
--
--	fz_free(ctx, info.list.uimg);
--	fz_free(ctx, info.uilist.img);
--}
-+	fz_var(info);
-+	fz_try(ctx)
-+	{
-+		/* Pass 1: Gather information */
-+		for (i = 0; i < n; i++)
-+			gather_image_info(ctx, doc, i, &info);
-+
-+		/* Pass 2: Resample as required */
-+		for (i = 0; i < n; i++)
-+			rewrite_image_info(ctx, doc, i, &info);
-+	}
-+	fz_always(ctx)
-+	{
-+		fz_free(ctx, info.list.uimg);
-+		fz_free(ctx, info.uilist.img);
-+	}
-+	fz_catch(ctx)
-+		fz_rethrow(ctx);
-+}
+diff --git a/build.rs b/build.rs
+index c04209e..cc09f6a 100644
+--- a/build.rs
++++ b/build.rs
+@@ -32,6 +32,10 @@ fn run() -> Result<()> {
+     // PDF App: cc emits rerun-if-env-changed, which turns off rebuild-on-change; rebuild when the patched file changes.
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-store.c");
+     println!("cargo:rerun-if-changed=wrapper/pdf_document.c");
++    println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-image-rewriter.c");
++    println!("cargo:rerun-if-changed=mupdf/source/fitz/output-jpeg.c");
++    println!("cargo:rerun-if-changed=mupdf/source/fitz/random.c");
++    println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-crypt.c");
+     if fs::read_dir("mupdf").map_or(true, |d| d.count() == 0) {
+         Err(
+             "The `mupdf` directory is empty, did you forget to pull the submodules?\n\
+diff --git a/mupdf/source/fitz/output-jpeg.c b/mupdf/source/fitz/output-jpeg.c
+index 03c935a..71b64d6 100644
 --- a/mupdf/source/fitz/output-jpeg.c
 +++ b/mupdf/source/fitz/output-jpeg.c
-@@ -201,9 +201,11 @@
+@@ -199,9 +199,11 @@ fz_write_pixmap_as_jpeg(fz_context *ctx, fz_output *out, fz_pixmap *pix, int qua
  		cinfo.X_density = pix->xres;
  		cinfo.Y_density = pix->yres;
  
@@ -154,64 +32,105 @@
  
  		/* Progressive JPEGs are smaller */
  		jpeg_simple_progression(&cinfo);
+diff --git a/mupdf/source/fitz/random.c b/mupdf/source/fitz/random.c
+index 868c116..5d7466e 100644
 --- a/mupdf/source/fitz/random.c
 +++ b/mupdf/source/fitz/random.c
-@@ -26,6 +26,12 @@
-  * implementation in musl libc. */
+@@ -30,7 +30,9 @@
+ #endif
  
- #include <string.h>
-+
-+#ifdef _WIN32
+ #ifdef _WIN32
+-#include <windows.h> // for GetSystemTime and CryptGenRandom
 +#include <windows.h>
 +#include <bcrypt.h>
 +#pragma comment(lib, "bcrypt.lib")
-+#endif
+ #else
  
- /* The seed is initialized in context.c as follows:
-  * static uint16_t __seed48[7] = { 0, 0, 0, 0xe66d, 0xdeec, 0x5, 0xb };
-@@ -68,7 +74,13 @@
+ #include <sys/time.h> // for gettimeofday()
+@@ -46,31 +48,7 @@
  
- int32_t fz_lrand48(fz_context *ctx)
+ #endif
+ 
+-#ifdef _WIN32
+-
+-static void getentropy_fallback(unsigned char *s, int n)
+-{
+-	int i;
+-	SYSTEMTIME system_time;
+-
+-	GetSystemTime(&system_time);
+-	srand(system_time.wSecond ^ system_time.wMilliseconds);
+-	for (i = 0; i < n; i += 4)
+-		fz_pack_uint32_le(s + i, rand());
+-}
+-
+-static int getentropy_win32(unsigned char *entropy, size_t len)
+-{
+-	HCRYPTPROV prov;
+-	BOOL ok;
+-	if (!CryptAcquireContextA(&prov, NULL, NULL, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT))
+-		return 1;
+-	ok = CryptGenRandom(prov, (DWORD)len, entropy);
+-	CryptReleaseContext(prov, 0);
+-	return !ok;
+-}
+-
+-#else
++#ifndef _WIN32
+ 
+ static void getentropy_fallback(unsigned char *s, int n)
  {
-+#ifdef _WIN32
-+	uint32_t value;
-+	fz_memrnd(ctx, (unsigned char *)&value, sizeof(value));
-+	return value >> 1;
-+#else
- 	return fz_nrand48(ctx, ctx->seed48);
-+#endif
- }
- 
- int32_t fz_jrand48(fz_context *ctx, uint16_t s[3])
-@@ -102,7 +114,10 @@
+@@ -86,6 +64,11 @@ static void getentropy_fallback(unsigned char *s, int n)
  
  void fz_memrnd(fz_context *ctx, unsigned char *data, int len)
  {
--#ifdef CLUSTER
 +#ifdef _WIN32
 +	if (len > 0 && BCryptGenRandom(NULL, data, (ULONG)len, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
 +		fz_throw(ctx, FZ_ERROR_SYSTEM, "BCryptGenRandom failed");
-+#elif defined(CLUSTER)
++	return; /* Windows: yalnız BCryptGenRandom */
++#else
+ #ifdef CLUSTER
  	memset(data, 0x55, len);
- #else
- 	while (len-- > 0)
+ 	return;
+@@ -97,13 +80,7 @@ void fz_memrnd(fz_context *ctx, unsigned char *data, int len)
+ 	{
+ 		unsigned char entropy[44];
+ 
+-		#if defined(_WIN32)
+-		{
+-			if (getentropy_win32(entropy, sizeof entropy))
+-				getentropy_fallback(entropy, sizeof entropy);
+-		}
+-
+-		#elif defined(EMSCRIPTEN)
++		#if defined(EMSCRIPTEN)
+ 		{
+ 			// __wasi_random_get is not yet widely supported, so we can't call getentropy
+ 			getentropy_fallback(entropy, sizeof entropy);
+@@ -150,4 +127,5 @@ void fz_memrnd(fz_context *ctx, unsigned char *data, int len)
+ 
+ 	memset(data, 0, len);
+ 	fz_chacha20_encrypt(&ctx->seed, data, data, len);
++#endif
+ }
+diff --git a/mupdf/source/pdf/pdf-crypt.c b/mupdf/source/pdf/pdf-crypt.c
+index b9659f5..6634627 100644
 --- a/mupdf/source/pdf/pdf-crypt.c
 +++ b/mupdf/source/pdf/pdf-crypt.c
-@@ -1505,12 +1505,20 @@
+@@ -1505,12 +1505,20 @@ pdf_new_encrypt(fz_context *ctx, const char *opwd_utf8, const char *upwd_utf8, p
  	}
  	else if (crypt->r == 6)
  	{
 -		/* 7.6.4.4.1 states that the file encryption key are 256 random bits. */
 -		fz_memrnd(ctx, crypt->key, nelem(crypt->key));
--
--		pdf_compute_user_password_r6(ctx, crypt, upwd, upwdlen, crypt->u, crypt->ue);
--		pdf_compute_owner_password_r6(ctx, crypt, opwd, opwdlen, crypt->o, crypt->oe);
--		pdf_compute_permissions_r6(ctx, crypt, crypt->perms);
 +		fz_try(ctx)
 +		{
 +			/* 7.6.4.4.1 states that the file encryption key are 256 random bits. */
 +			fz_memrnd(ctx, crypt->key, nelem(crypt->key));
-+
+ 
+-		pdf_compute_user_password_r6(ctx, crypt, upwd, upwdlen, crypt->u, crypt->ue);
+-		pdf_compute_owner_password_r6(ctx, crypt, opwd, opwdlen, crypt->o, crypt->oe);
+-		pdf_compute_permissions_r6(ctx, crypt, crypt->perms);
 +			pdf_compute_user_password_r6(ctx, crypt, upwd, upwdlen, crypt->u, crypt->ue);
 +			pdf_compute_owner_password_r6(ctx, crypt, opwd, opwdlen, crypt->o, crypt->oe);
 +			pdf_compute_permissions_r6(ctx, crypt, crypt->perms);
@@ -224,6 +143,101 @@
  	}
  
  	return crypt;
+diff --git a/mupdf/source/pdf/pdf-image-rewriter.c b/mupdf/source/pdf/pdf-image-rewriter.c
+index b7bbe0c..d9d88bc 100644
+--- a/mupdf/source/pdf/pdf-image-rewriter.c
++++ b/mupdf/source/pdf/pdf-image-rewriter.c
+@@ -419,14 +419,15 @@ fz_recompress_image_as_jpeg(fz_context *ctx, fz_pixmap *pix, const char *quality
+ 	if (!pix->colorspace)
+ 		return NULL;
+ 
+-	if (!fz_colorspace_is_cmyk(ctx, pix->colorspace) &&
+-		!fz_colorspace_is_gray(ctx, pix->colorspace) &&
+-		!fz_colorspace_is_rgb(ctx, pix->colorspace))
++	if (pix->colorspace != fz_device_gray(ctx) &&
++		pix->colorspace != fz_device_rgb(ctx) &&
++		pix->colorspace != fz_device_cmyk(ctx))
+ 	{
+-		/* We're going to need to convert colorspace. */
+-		/* It's not gray, so we need a color space - pick rgb. */
+-		pix = rgb = fz_convert_pixmap(ctx, pix, fz_device_rgb(ctx), NULL, NULL, fz_default_color_params, 0);
+-		*cs = fz_device_rgb(ctx);
++		/* PDF renk uzayı JPEG bileşenleriyle eşleşmeli. */
++		/* ICC gri DeviceGray olur, kalibrasyon profili korunmaz. */
++		fz_colorspace *target = fz_colorspace_is_gray(ctx, pix->colorspace) ? fz_device_gray(ctx) : fz_device_rgb(ctx);
++		pix = rgb = fz_convert_pixmap(ctx, pix, target, NULL, NULL, fz_default_color_params, 0);
++		*cs = target;
+ 	}
+ 
+ 	fz_var(cbuf);
+@@ -721,8 +722,17 @@ do_image_rewrite(fz_context *ctx, void *opaque, fz_image **image, fz_matrix ctm,
+ 		dpi = uilist->img[i].dpi;
+ 	}
+ 
++	if ((*image)->bpc == 1 &&
++		info->opts->bitonal_image_recompress_method == FZ_RECOMPRESS_NEVER)
++		return;
++
+ 	/* What sort of image is this? */
+ 	pix = fz_get_pixmap_from_image(ctx, *image, NULL, NULL, NULL, NULL);
++	if (pix->alpha)
++	{
++		fz_drop_pixmap(ctx, pix);
++		return;
++	}
+ 	type = classify_pixmap(ctx, pix);
+ 
+ 	/* get_pixmap "helpfully" inverts imagemasks. So put them back. */
+@@ -854,7 +864,6 @@ gather_image_info(fz_context *ctx, pdf_document *doc, int page_num, image_info *
+ 	pdf_filter_options options = { 0 };
+ 	pdf_filter_factory list[2] = { 0 };
+ 	pdf_color_filter_options copts = { 0 };
+-	pdf_annot *annot;
+ 
+ 	copts.opaque = info;
+ 	copts.color_rewrite = NULL;
+@@ -869,11 +878,6 @@ gather_image_info(fz_context *ctx, pdf_document *doc, int page_num, image_info *
+ 	fz_try(ctx)
+ 	{
+ 		pdf_filter_page_contents(ctx, doc, page, &options);
+-
+-		for (annot = pdf_first_annot(ctx, page); annot != NULL; annot = pdf_next_annot(ctx, annot))
+-			pdf_filter_annot_contents(ctx, doc, annot, &options);
+-		for (annot = pdf_first_widget(ctx, page); annot != NULL; annot = pdf_next_annot(ctx, annot))
+-			pdf_filter_annot_contents(ctx, doc, annot, &options);
+ 	}
+ 	fz_always(ctx)
+ 		fz_drop_page(ctx, &page->super);
+@@ -888,7 +892,6 @@ rewrite_image_info(fz_context *ctx, pdf_document *doc, int page_num, image_info
+ 	pdf_filter_options options = { 0 };
+ 	pdf_filter_factory list[2] = { 0 };
+ 	pdf_color_filter_options copts = { 0 };
+-	pdf_annot *annot;
+ 
+ 	copts.opaque = info;
+ 	copts.color_rewrite = NULL;
+@@ -902,11 +905,6 @@ rewrite_image_info(fz_context *ctx, pdf_document *doc, int page_num, image_info
+ 	fz_try(ctx)
+ 	{
+ 		pdf_filter_page_contents(ctx, doc, page, &options);
+-
+-		for (annot = pdf_first_annot(ctx, page); annot != NULL; annot = pdf_next_annot(ctx, annot))
+-			pdf_filter_annot_contents(ctx, doc, annot, &options);
+-		for (annot = pdf_first_widget(ctx, page); annot != NULL; annot = pdf_next_annot(ctx, annot))
+-			pdf_filter_annot_contents(ctx, doc, annot, &options);
+ 	}
+ 	fz_always(ctx)
+ 		fz_drop_page(ctx, &page->super);
+@@ -935,6 +933,7 @@ void pdf_rewrite_images(fz_context *ctx, pdf_document *doc, pdf_image_rewriter_o
+ 		opts->gray_lossless_image_recompress_method == FZ_RECOMPRESS_NEVER)
+ 		return;
+ 
++	fz_var(info);
+ 	fz_try(ctx)
+ 	{
+ 		/* Pass 1: Gather information */
+diff --git a/wrapper/pdf_document.c b/wrapper/pdf_document.c
+index d04078b..6b4ba99 100644
 --- a/wrapper/pdf_document.c
 +++ b/wrapper/pdf_document.c
 @@ -1,4 +1,5 @@
@@ -232,7 +246,7 @@
  
  /* PdfDocument */
  pdf_document *mupdf_pdf_open_document_from_bytes(fz_context *ctx, fz_buffer *bytes, mupdf_error_t **errptr)
-@@ -86,9 +87,97 @@
+@@ -86,11 +87,99 @@ fz_buffer *mupdf_pdf_write_document(fz_context *ctx, pdf_document *pdf, pdf_writ
      }
      fz_catch(ctx)
      {
@@ -241,8 +255,8 @@
          mupdf_save_error(ctx, errptr);
      }
      return buf;
-+}
-+
+ }
+ 
 +void mupdf_pdf_rewrite_images(fz_context *ctx, pdf_document *pdf, int above_dpi, int target_dpi, int quality, mupdf_error_t **errptr)
 +{
 +    pdf_image_rewriter_options options = { 0 };
@@ -327,9 +341,13 @@
 +    fz_catch(ctx)
 +        mupdf_save_error(ctx, errptr);
 +    return image;
- }
- 
++}
++
  void mupdf_pdf_enable_js(fz_context *ctx, pdf_document *pdf, mupdf_error_t **errptr)
+ {
+     TRY_CATCH_VOID(pdf_enable_js(ctx, pdf));
+diff --git a/wrapper/wrapper.h b/wrapper/wrapper.h
+index 4bd676e..518b93a 100644
 --- a/wrapper/wrapper.h
 +++ b/wrapper/wrapper.h
 @@ -1,3 +1,11 @@
@@ -346,16 +364,3 @@
 +void mupdf_load_tiff_info_subimage(fz_context *ctx, const unsigned char *bytes, size_t len, int index,
 +    uint32_t *width, uint32_t *height, struct mupdf_error **errptr);
 +fz_image *mupdf_load_tiff_subimage(fz_context *ctx, const unsigned char *bytes, size_t len, int index, struct mupdf_error **errptr);
---- a/build.rs
-+++ b/build.rs
-@@ -32,6 +32,10 @@
-     // PDF App: cc emits rerun-if-env-changed, which turns off rebuild-on-change; rebuild when the patched file changes.
-     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-store.c");
-     println!("cargo:rerun-if-changed=wrapper/pdf_document.c");
-+    println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-image-rewriter.c");
-+    println!("cargo:rerun-if-changed=mupdf/source/fitz/output-jpeg.c");
-+    println!("cargo:rerun-if-changed=mupdf/source/fitz/random.c");
-+    println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-crypt.c");
-     if fs::read_dir("mupdf").map_or(true, |d| d.count() == 0) {
-         Err(
-             "The `mupdf` directory is empty, did you forget to pull the submodules?\n\

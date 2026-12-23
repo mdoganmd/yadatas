@@ -539,6 +539,7 @@ pub(crate) fn correction_glyphs(
                     .filter(|ch| !ch.flags().contains(TextCharFlags::SYNTHETIC))
                     .map(|ch| crate::text::TextChar {
                         c: ch.char().unwrap_or('\0'),
+                        synthetic: false,
                         quad: native_quad(ch.quad()),
                     }),
             );

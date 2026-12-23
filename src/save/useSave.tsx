@@ -310,7 +310,7 @@ export function useSave({ stopOcr, saveBlocked, toolDirty, get, dispatch, setNot
     }
     const p = (async (): Promise<Outcome> => {
       try {
-        const stamp = await mdSave(path, text, m.lineEnding, m.bom, same ? m.stamp : null, false);
+        const stamp = await mdSave(path, text, m.lineEnding, m.bom, same ? m.stamp : null);
         dispatch({ type: "mdSaved", tabId: id, path, fileName: baseName(path), stamp, text });
         if (m.encoding !== "utf8" && m.encoding !== "utf8bom") setNotice(t("md.savedUtf8"));
         void discardBackup(id);

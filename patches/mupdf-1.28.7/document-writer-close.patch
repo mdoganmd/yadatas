@@ -12,9 +12,9 @@ index 6174ecc..0fdbfa9 100644
      println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-write.c");
      println!("cargo:rerun-if-changed=mupdf/source/fitz/load-jpeg.c");
      println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-image-rewriter.c");
-diff --git b/wrapper/archive.c b/wrapper/archive.c
+diff --git a/wrapper/archive.c b/wrapper/archive.c
 new file mode 100644
-index 0000000..aaf73f6
+index 0000000..7d2b23c
 --- /dev/null
 +++ b/wrapper/archive.c
 @@ -0,0 +1,22 @@

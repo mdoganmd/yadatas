@@ -82,7 +82,10 @@ pub struct Paragraph {
     pub line_spacing: f32,
     pub space_above: f32,
     pub space_below: f32,
-    pub tab_stops: Vec<f32>,
+    /// (konum, hizalama); konuma göre sıralı.
+    pub tab_stops: Vec<(f32, Align)>,
+    /// Liste numarası ya da madde imi; metnin içinde yoktur.
+    pub marker: Option<String>,
     pub runs: Vec<Run>,
 }
 

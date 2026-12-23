@@ -1,49 +1,52 @@
+diff --git a/mupdf/include/mupdf/pdf/image-rewriter.h b/mupdf/include/mupdf/pdf/image-rewriter.h
+index 8c6021b..a31d005 100644
 --- a/mupdf/include/mupdf/pdf/image-rewriter.h
 +++ b/mupdf/include/mupdf/pdf/image-rewriter.h
-@@ -81,5 +81,6 @@
+@@ -81,5 +81,6 @@ typedef struct
  	Rewrite images within the given document.
  */
  void pdf_rewrite_images(fz_context *ctx, pdf_document *doc, pdf_image_rewriter_options *opts);
 +void pdf_rewrite_images_with_cancel(fz_context *ctx, pdf_document *doc, pdf_image_rewriter_options *opts, int (*cancelled)(const void *), const void *cancel_data);
  
  #endif
+diff --git a/mupdf/source/pdf/pdf-image-rewriter.c b/mupdf/source/pdf/pdf-image-rewriter.c
+index d9d88bc..e718520 100644
 --- a/mupdf/source/pdf/pdf-image-rewriter.c
 +++ b/mupdf/source/pdf/pdf-image-rewriter.c
-@@ -924,6 +924,11 @@
+@@ -913,6 +913,11 @@ rewrite_image_info(fz_context *ctx, pdf_document *doc, int page_num, image_info
+ }
  
  void pdf_rewrite_images(fz_context *ctx, pdf_document *doc, pdf_image_rewriter_options *opts)
- {
++{
 +	pdf_rewrite_images_with_cancel(ctx, doc, opts, NULL, NULL);
 +}
 +
 +void pdf_rewrite_images_with_cancel(fz_context *ctx, pdf_document *doc, pdf_image_rewriter_options *opts, int (*cancelled)(const void *), const void *cancel_data)
-+{
+ {
  	int i;
  	int n = pdf_count_pages(ctx, doc);
- 	image_info info = { 0 };
-@@ -948,11 +953,19 @@
- 	{
+@@ -939,12 +944,16 @@ void pdf_rewrite_images(fz_context *ctx, pdf_document *doc, pdf_image_rewriter_o
  		/* Pass 1: Gather information */
  		for (i = 0; i < n; i++)
-+		{
+ 		{
 +			if (cancelled && cancelled(cancel_data))
 +				fz_throw(ctx, FZ_ERROR_ABORT, "image rewrite cancelled");
  			gather_image_info(ctx, doc, i, &info);
-+		}
+ 		}
  
  		/* Pass 2: Resample as required */
  		for (i = 0; i < n; i++)
-+		{
+ 		{
 +			if (cancelled && cancelled(cancel_data))
 +				fz_throw(ctx, FZ_ERROR_ABORT, "image rewrite cancelled");
  			rewrite_image_info(ctx, doc, i, &info);
-+		}
+ 		}
  	}
- 	fz_always(ctx)
- 	{
+diff --git a/wrapper/pdf_document.c b/wrapper/pdf_document.c
+index 01306b4..6bfcdbe 100644
 --- a/wrapper/pdf_document.c
 +++ b/wrapper/pdf_document.c
-@@ -109,7 +109,7 @@
+@@ -109,7 +109,7 @@ void mupdf_os_random_32(fz_context *ctx, unsigned char *out, mupdf_error_t **err
          mupdf_save_error(ctx, errptr);
  }
  
@@ -52,7 +55,7 @@
  {
      pdf_image_rewriter_options options = { 0 };
      char quality_text[4];
-@@ -128,7 +128,7 @@
+@@ -128,7 +128,7 @@ void mupdf_pdf_rewrite_images(fz_context *ctx, pdf_document *pdf, int above_dpi,
      options.bitonal_image_recompress_method = FZ_RECOMPRESS_NEVER;
      options.recompress_when = FZ_RECOMPRESS_WHEN_SMALLER;
  
@@ -61,6 +64,8 @@
  }
  
  fz_buffer *mupdf_new_buffer_from_pixmap_as_jpeg(fz_context *ctx, fz_pixmap *pix, int quality, mupdf_error_t **errptr)
+diff --git a/wrapper/wrapper.h b/wrapper/wrapper.h
+index e061596..96a7a67 100644
 --- a/wrapper/wrapper.h
 +++ b/wrapper/wrapper.h
 @@ -4,7 +4,7 @@

@@ -1,5 +1,5 @@
 diff --git a/build.rs b/build.rs
-index 0d33fac..2058e79 100644
+index bc3a67a..7939f56 100644
 --- a/build.rs
 +++ b/build.rs
 @@ -37,6 +37,7 @@ fn run() -> Result<()> {

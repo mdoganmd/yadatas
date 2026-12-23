@@ -74,7 +74,7 @@ fn md_dir(path: Option<&str>) -> Option<PathBuf> {
     p.parent().map(Path::to_path_buf)
 }
 
-pub(crate) fn md_open_inner(store: &Store, path: &str) -> Result<MdOpenDto, ErrorDto> {
+pub(crate) fn md_open_inner(store: &Store, path: &str, record: bool) -> Result<MdOpenDto, ErrorDto> {
     let p = std::path::absolute(path).map_err(|_| ErrorDto::code("not_found"))?;
     if !crate::args::is_markdown(&p) {
         return Err(ErrorDto::code("unsupported"));
@@ -82,7 +82,10 @@ pub(crate) fn md_open_inner(store: &Store, path: &str) -> Result<MdOpenDto, Erro
     // Damga okumadan önce alınır: okurken dosya değişirse sonraki denetim "değişti" der.
     let st = stamp(&p).ok_or_else(|| ErrorDto::code("not_found"))?;
     let t = read_md_text(&p)?;
-    store.opened(&p, st);
+    // Sessiz yeniden yükleme (dışarıda değişim) son belgeler sırasını değiştirmez.
+    if record {
+        store.opened(&p, st);
+    }
     Ok(MdOpenDto {
         path: p.to_string_lossy().into_owned(),
         file_name: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -123,7 +126,6 @@ pub(crate) fn md_save_inner(
     line_ending: LineEndingDto,
     bom: bool,
     expected: Option<FileStampDto>,
-    force: bool,
 ) -> Result<FileStampDto, ErrorDto> {
     let p = std::path::absolute(path).map_err(|_| ErrorDto::code("not_found"))?;
     if !crate::args::is_markdown(&p) {
@@ -136,7 +138,7 @@ pub(crate) fn md_save_inner(
     // Damga denetimi geçici dosya yazılıp eşitlendikten sonra, yer değiştirmeden hemen önce yapılır; dosya yoksa (silinmiş) yazılır.
     let changed = std::cell::Cell::new(false);
     let res = write_md_text_guarded(&p, text, le, bom, || {
-        if let (Some(now), Some(exp), false) = (stamp(&p), expected, force) {
+        if let (Some(now), Some(exp)) = (stamp(&p), expected) {
             if FileStampDto::from(now) != exp {
                 changed.set(true);
                 return Err(CoreError::SourceChanged);
@@ -207,8 +209,8 @@ pub(crate) fn md_save_pdf_inner(sessions: &Sessions, store: &Store, text: &str, 
 }
 
 #[tauri::command]
-pub async fn md_open(app: AppHandle, path: String) -> Result<MdOpenDto, ErrorDto> {
-    crate::edit_cmds::blocking(move || md_open_inner(&app.state::<Store>(), &path)).await
+pub async fn md_open(app: AppHandle, path: String, record: bool) -> Result<MdOpenDto, ErrorDto> {
+    crate::edit_cmds::blocking(move || md_open_inner(&app.state::<Store>(), &path, record)).await
 }
 
 #[tauri::command]
@@ -217,8 +219,8 @@ pub async fn md_render(text: String, path: Option<String>) -> Result<MdScreenDto
 }
 
 #[tauri::command]
-pub fn md_image(key: String) -> Result<tauri::ipc::Response, ErrorDto> {
-    md_image_bytes(&key).map(|(bytes, _)| tauri::ipc::Response::new(bytes)).ok_or_else(|| ErrorDto::code("not_found"))
+pub async fn md_image(key: String) -> Result<tauri::ipc::Response, ErrorDto> {
+    crate::edit_cmds::blocking(move || md_image_bytes(&key).map(|(bytes, _)| tauri::ipc::Response::new(bytes)).ok_or_else(|| ErrorDto::code("not_found"))).await
 }
 
 #[tauri::command]
@@ -230,9 +232,8 @@ pub async fn md_save(
     line_ending: LineEndingDto,
     bom: bool,
     expected: Option<FileStampDto>,
-    force: bool,
 ) -> Result<FileStampDto, ErrorDto> {
-    crate::edit_cmds::blocking(move || md_save_inner(&app.state::<Store>(), &path, &text, line_ending, bom, expected, force)).await
+    crate::edit_cmds::blocking(move || md_save_inner(&app.state::<Store>(), &path, &text, line_ending, bom, expected)).await
 }
 
 #[tauri::command]

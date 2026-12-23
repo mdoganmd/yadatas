@@ -854,6 +854,12 @@ impl PdfDocument {
             .collect())
     }
 
+    /// Content outside the cases the redaction filter supports, counted since the previous call on this thread.
+    /// A redaction that counts any is refused.
+    pub fn take_redact_anomalies(&self) -> Result<i32, Error> {
+        unsafe { ffi_try!(mupdf_pdf_redact_anomalies_take(context())) }
+    }
+
     /// True when a span in `touched` (triples from `take_touched_spans`) still carries /ActualText, /Alt, /E or /T on `page`.
     pub fn touched_spans_keep_keys(&self, page: i32, touched: &[i32]) -> Result<bool, Error> {
         let n = c_int::try_from(touched.len() / 3)?;

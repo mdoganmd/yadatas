@@ -843,7 +843,7 @@ export const tr = {
   "redact.verified": "Seçilen içerik başarıyla silindi",
   "save.redactVerifyFailed": "Silinen içerik dosyada hâlâ bulunuyor; kayıt yapılmadı.",
   "redact.mergePending": "Önce silmeleri kaydedin (Uygula ya da Kaydet).",
-  "redact.unsupportedContent": "Bu alan güvenle silinemeyen içerik taşıyor (sayfa {page}); hiçbir şey değişmedi.",
+  "redact.unsupportedContent": "Bu sayfanın içeriği güvenle silinemiyor (sayfa {page}); hiçbir şey değişmedi.",
   "redact.unsupportedImage": "Dosyadaki bir görselin biçimi doğrulanamıyor; kayıt yapılmadı.",
   "redact.textOnly": "Yalnız metin",
   "redact.textOnlyTip": "Görsel ve arka plan kalır, yalnız metin silinir. Metin olan filigranlar da silinir.",

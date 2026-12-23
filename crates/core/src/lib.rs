@@ -71,8 +71,20 @@ pub use worker::{DocInfo, DocWorker};
 pub use workspace::{FileStatus, OriginStamp, RecoveryOutcome, SaveOutcome, SavedDocument, SaveTarget, SourceInfo, SplitReport, BACKUP_LIMIT_BYTES};
 
 // shortcut: mupdf-sys, FZ_VERSION'u bindgen çıktısından çıkarıyor; mupdf paketi yükseltilince bu değeri version.h'ten güncelle.
-const MUPDF_VERSION: &str = "1.27.2";
+const MUPDF_VERSION: &str = "1.28.7";
 
 pub fn mupdf_version() -> &'static str {
     MUPDF_VERSION
+}
+
+#[cfg(test)]
+mod version_tests {
+    /// Bağlantı FZ_VERSION'ı dışa vermiyor: sabit, derlemeye giren başlık dosyasıyla metin olarak karşılaştırılır.
+    #[test]
+    fn mupdf_version_matches_header() {
+        let header = concat!(env!("CARGO_MANIFEST_DIR"), "/../mupdf-sys-patched/mupdf/include/mupdf/fitz/version.h");
+        let header = std::fs::read_to_string(header).unwrap();
+        let line = format!("#define FZ_VERSION \"{}\"", crate::mupdf_version());
+        assert!(header.lines().any(|l| l.trim() == line), "version.h: {line} yok");
+    }
 }

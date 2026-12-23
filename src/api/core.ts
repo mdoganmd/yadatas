@@ -997,12 +997,13 @@ export interface MdScreen { html: string; headings: MdHeading[]; images: MdImage
 export interface MdStatus { status: "same" | "changed" | "missing"; stamp: FileStamp | null }
 export interface MdPdfResult { failedImages: number; webImages: number }
 
-export const mdOpen = (path: string) => call<MdOpen>("md_open", { path });
+/** `record`: son belgeler sırasına yazılsın mı (sessiz yeniden yüklemede false). */
+export const mdOpen = (path: string, record = true) => call<MdOpen>("md_open", { path, record });
 export const mdRender = (text: string, path: string | null) => call<MdScreen>("md_render", { text, path });
 /** Ham ikili yanıt: resim baytları. */
 export const mdImage = (key: string) => call<ArrayBuffer>("md_image", { key });
-export const mdSave = (path: string, text: string, lineEnding: MdLineEnding, bom: boolean, expected: FileStamp | null, force: boolean) =>
-  call<FileStamp>("md_save", { path, text, lineEnding, bom, expected, force });
+export const mdSave = (path: string, text: string, lineEnding: MdLineEnding, bom: boolean, expected: FileStamp | null) =>
+  call<FileStamp>("md_save", { path, text, lineEnding, bom, expected });
 export const mdStatus = (path: string, stamp: FileStamp) => call<MdStatus>("md_status", { path, stamp });
 /** `paper` yalnız `Settings.markdown.paper` boşken kullanılır; ayarlara yazılmaz. */
 export const mdSavePdf = (text: string, mdPath: string | null, out: string, paper?: "a4" | "letter") =>

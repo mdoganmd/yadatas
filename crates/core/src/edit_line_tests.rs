@@ -883,6 +883,15 @@ fn textonly_erases_an_area_with_visible_and_invisible_glyphs() {
     assert!(ws.page_text(0).unwrap().is_empty());
 }
 
+/// Metin nesnesi içinde `q`/`Q` desteklenmez: düzeltmenin silme adımı da reddeder.
+#[test]
+fn correction_refuses_content_the_filter_may_misread() {
+    let files = EditFiles::new("correction-anomaly");
+    let mut ws = Workspace::open(files.pdf("BT /F1 12 Tf 60 140 Td q Q (Eski satir) Tj ET"), None).unwrap();
+    let edit = replacement(&ws, 0, "Eski satir", "Yeni");
+    assert_eq!(ws.edit_line(0, edit).unwrap_err(), CoreError::RedactUnsupportedContent(0));
+}
+
 #[test]
 fn edit_on_duplicate_page_applies_to_all() {
     let mut ws = open("edit_basic.pdf");

@@ -1285,7 +1285,7 @@ describe("redaction mode", () => {
     await startWithDraft();
     erase.mockRejectedValueOnce(new CoreError("redact_unsupported_content", undefined, 3));
     await userEvent.click(screen.getByRole("button", { name: button })); await flush();
-    expect(screen.getByRole("alert")).toHaveTextContent("Bu alan güvenle silinemeyen içerik taşıyor (sayfa 3); hiçbir şey değişmedi.");
+    expect(screen.getByRole("alert")).toHaveTextContent("Bu sayfanın içeriği güvenle silinemiyor (sayfa 3); hiçbir şey değişmedi.");
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(draftButton()).toBeInTheDocument();
     expect(saveDocument).not.toHaveBeenCalled();

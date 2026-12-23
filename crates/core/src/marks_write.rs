@@ -13,12 +13,12 @@ fn pdf_err(_: mupdf::Error) -> CoreError {
 }
 
 /// Bir çıktı sayfasında yazım sonrası beklenen sayılar (`verify_written` karşılaştırır).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Expected {
     /// Desteklenen (dolaylı) açıklama sayısı: anlık görüntüdeki görsel/imza olmayan eklemeler.
     pub annots: usize,
-    /// Sayfa kaynaklarındaki görsel sayısı: yazımdan önceki + gömülen.
-    pub images: usize,
+    /// Görsel/imza eklemelerinin çizildiği XObject adları: her biri kaydedilen sayfada bir görsele çözülmeli.
+    pub images: Vec<String>,
 }
 
 fn kind_of(name: &[u8]) -> Option<Kind> {
@@ -58,6 +58,7 @@ pub(crate) fn supported_annots(page: &PdfObject) -> PdfResult<Vec<(i32, Kind, Pd
 }
 
 /// Sayfa kaynaklarındaki görsel XObject sayısı.
+#[cfg(test)]
 pub(crate) fn count_images(page: &PdfObject) -> PdfResult<usize> {
     let Some(resources) = page.get_dict_inheritable("Resources")? else { return Ok(0) };
     let Some(xobjects) = resources.get_dict("XObject")? else { return Ok(0) };
@@ -96,7 +97,6 @@ pub(crate) fn write_page_marks(
     state: &mut DrawState,
 ) -> Result<Expected, CoreError> {
     let mut target = doc.find_page(index).map_err(pdf_err)?;
-    let images_before = count_images(&target).map_err(pdf_err)?;
     let present = supported_annots(&target).map_err(pdf_err)?;
     let by_source: HashMap<i32, PdfObject> = match mapping {
         None => present.iter().filter_map(|(_, _, annot)| annot.as_indirect().ok().map(|n| (n, annot.clone()))).collect(),
@@ -156,7 +156,7 @@ pub(crate) fn write_page_marks(
     prune(&target, &HashSet::new(), &dead_popups).map_err(pdf_err)?;
     Ok(Expected {
         annots: untouched + marks.iter().filter(|p| !is_layer(&p.mark) && !is_bake_box(&p.mark) && !only_bake_added).count(),
-        images: images_before + marks.iter().filter(|placed| is_layer(&placed.mark)).count(),
+        images: std::mem::take(&mut state.images),
     })
 }
 
@@ -748,14 +748,23 @@ mod tests {
         let doc = PdfDocument::open(out.to_str().unwrap()).unwrap();
         let page = doc.find_page(0).unwrap();
         assert!(supported_annots(&page).unwrap().is_empty());
-        assert_eq!(count_images(&page).unwrap(), 2);
+        // Aynı görsel tek XObject'tir (MuPDF 1.28); iki ekleme de sayfa içeriğinde kendi yerinde çizilir.
+        assert_eq!(count_images(&page).unwrap(), 1);
+        let shown = doc.load_page(0).unwrap().to_display_list(false).unwrap().to_text_page(mupdf::TextPageFlags::PRESERVE_IMAGES).unwrap();
+        let mut places: Vec<_> = shown.blocks().filter(|b| b.r#type() == mupdf::text_page::TextBlockType::Image)
+            .map(|b| { let r = b.bounds(); [r.x0, r.y0, r.x1, r.y1].map(f32::round) }).collect();
+        places.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        assert_eq!(places, [[10., 10., 50., 30.], [60., 10., 100., 30.]]);
         let contents = doc.load_pdf_page(0).unwrap().contents().unwrap().unwrap();
         let bytes: Vec<u8> = if contents.is_array().unwrap() {
             contents.array_iter().unwrap().flat_map(|part| part.unwrap().read_stream().unwrap()).collect()
         } else {
             contents.read_stream().unwrap()
         };
-        assert!(String::from_utf8_lossy(&bytes).contains(" Do"));
+        let text = String::from_utf8_lossy(&bytes);
+        let words: Vec<_> = text.split_whitespace().collect();
+        let calls: Vec<_> = words.windows(2).filter(|w| w[1] == "Do").map(|w| w[0]).collect();
+        assert!(calls.len() == 2 && calls[0] == calls[1], "{calls:?}");
         // Gömülen görsel yeniden okunduğunda ekleme değildir.
         assert!(Workspace::open(out, None).unwrap().marks(0).unwrap().marks.is_empty());
         drop(doc);
@@ -1460,6 +1469,20 @@ mod tests {
         let front = dir.join("front.pdf");
         save_as(&mut ws, &front);
         assert!(red_and_dark(&front).1 < dark);
+    }
+
+    #[test]
+    fn verify_catches_missing_image_xobject() {
+        let dir = dir("verify-image");
+        let out = dir.join("out.pdf");
+        let mut ws = Workspace::open(fixture("report.pdf"), None).unwrap();
+        let (image, _) = ws.add_image(red_png()).unwrap();
+        ws.apply_mark(0, MarkOp::Add(Mark::Image { rect: rect(10., 10., 50., 50.), image, upright: 0 })).unwrap();
+        let hooks = Hooks { drop_image_xobject: true, ..Default::default() };
+        let err = ws.save(SaveTarget::As(out.clone()), BACKUP_LIMIT_BYTES, &hooks, false, Default::default()).unwrap_err();
+        assert_eq!(err, CoreError::MarksVerifyFailed);
+        assert!(!out.exists());
+        save_as(&mut ws, &out);
     }
 
     #[test]

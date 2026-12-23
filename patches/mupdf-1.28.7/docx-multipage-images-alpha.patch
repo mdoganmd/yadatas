@@ -11,7 +11,7 @@ index 706130f..9d79a83 100644
      println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-crypt.c");
      if fs::read_dir("mupdf").map_or(true, |d| d.count() == 0) {
 diff --git a/mupdf/source/fitz/output-docx.c b/mupdf/source/fitz/output-docx.c
-index d7eb3cb..882bd91 100644
+index ab47e13..be5fddf 100644
 --- a/mupdf/source/fitz/output-docx.c
 +++ b/mupdf/source/fitz/output-docx.c
 @@ -171,6 +171,67 @@ static void writer_image_free(void *handle, void *image_data)

@@ -12,7 +12,7 @@ import {
   documentFonts, documentProperties, estimateCompressedSize, cancelEstimate, revealInFolder, drafts, applyDraft, erase, findText, saveDocument, searchPages, splitPdf, undoPages, addSource,
   formInfo, pageFields, setField, saveFlattened, editLines, editLine, setPageInfo,
   cancelPrint, convertFiles, listPrinters, onBatchExportProgress, onBatchOcrProgress, onConvertProgress, onPrintProgress, printDocument, printerCaps, printerPaper, printerSettings,
-  batchOfficePdf, officeApps, onBatchOfficeProgress, batchUdfPdf, onBatchUdfProgress, saveUdfPdf, mdSave, mdSavePdf,
+  batchOfficePdf, officeApps, onBatchOfficeProgress, batchUdfPdf, onBatchUdfProgress, saveUdfPdf, mdOpen, mdSave, mdSavePdf,
   recoveryDelete, recoveryDiscardOpen, recoveryList, recoveryOpen, recoveryWrite,
 } from "./core";
 import type { FieldValue, LineEdit, MarkOp, PageInfo, PrintRequest } from "./core";
@@ -519,8 +519,12 @@ it("printer settings sends current picks to Windows", async () => {
 it("pins camelCase argument names of the markdown save commands", async () => {
   invokeMock.mockReset().mockResolvedValue(undefined);
   const stamp = { size: 1, mtimeMs: 2 };
-  await mdSave("a.md", "x", "crlf", true, stamp, false);
-  expect(invokeMock).toHaveBeenLastCalledWith("md_save", { path: "a.md", text: "x", lineEnding: "crlf", bom: true, expected: stamp, force: false });
+  await mdSave("a.md", "x", "crlf", true, stamp);
+  expect(invokeMock).toHaveBeenLastCalledWith("md_save", { path: "a.md", text: "x", lineEnding: "crlf", bom: true, expected: stamp });
+  await mdOpen("a.md");
+  expect(invokeMock).toHaveBeenLastCalledWith("md_open", { path: "a.md", record: true });
+  await mdOpen("a.md", false);
+  expect(invokeMock).toHaveBeenLastCalledWith("md_open", { path: "a.md", record: false });
   await mdSavePdf("x", "a.md", "a.pdf", "letter");
   expect(invokeMock).toHaveBeenLastCalledWith("md_save_pdf", { text: "x", mdPath: "a.md", out: "a.pdf", paper: "letter" });
 });

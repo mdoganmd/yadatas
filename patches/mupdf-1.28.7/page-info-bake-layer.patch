@@ -1,6 +1,8 @@
+diff --git a/mupdf/source/pdf/pdf-interpret.c b/mupdf/source/pdf/pdf-interpret.c
+index 7b43f23..4d13d0a 100644
 --- a/mupdf/source/pdf/pdf-interpret.c
 +++ b/mupdf/source/pdf/pdf-interpret.c
-@@ -1526,6 +1526,7 @@
+@@ -1526,6 +1526,7 @@ pdf_process_keyword(fz_context *ctx, pdf_processor *proc, pdf_csi *csi, fz_strea
  typedef struct
  {
  	fz_buffer *out;
@@ -8,7 +10,7 @@
  	int ocg;
  	int depth;
  	int cut_depth;
-@@ -1548,11 +1549,20 @@
+@@ -1548,11 +1549,20 @@ yadatas_marked_keyword(fz_context *ctx, pdf_processor *proc, pdf_csi *csi, fz_st
  		if (bdc)
  			properties = resolve_properties(ctx, proc, csi->obj);
  		++filter->depth;
@@ -34,7 +36,7 @@
  		{
  			filter->cut_depth = filter->depth;
  			filter->offset = fz_buffer_storage(ctx, filter->out, NULL);
-@@ -1565,6 +1575,15 @@
+@@ -1565,6 +1575,15 @@ yadatas_marked_keyword(fz_context *ctx, pdf_processor *proc, pdf_csi *csi, fz_st
  	{
  		if (!filter->depth || operands)
  			fz_throw(ctx, FZ_ERROR_SYNTAX, "unmatched marked content");
@@ -50,7 +52,7 @@
  		if (filter->cut_depth == filter->depth)
  		{
  			if (csi->gstate != filter->gstate || csi->in_text != filter->in_text ||
-@@ -1950,6 +1969,7 @@
+@@ -1951,6 +1970,7 @@ pdf_filter_yadatas_marked_contents(fz_context *ctx, pdf_document *doc, pdf_obj *
  	pdf_processor *proc = NULL;
  	fz_stream *stm = NULL;
  	fz_buffer *out = NULL;
@@ -58,7 +60,7 @@
  	pdf_csi csi;
  	pdf_lexbuf buf;
  	yadatas_marked_filter filter = {0};
-@@ -1960,6 +1980,7 @@
+@@ -1961,6 +1981,7 @@ pdf_filter_yadatas_marked_contents(fz_context *ctx, pdf_document *doc, pdf_obj *
  	fz_var(proc);
  	fz_var(stm);
  	fz_var(out);
@@ -66,7 +68,7 @@
  	fz_var(updated);
  	pdf_lexbuf_init(ctx, &buf, PDF_LEXBUF_SMALL);
  	pdf_init_csi(ctx, &csi, doc, &buf, NULL);
-@@ -1968,6 +1989,9 @@
+@@ -1969,6 +1990,9 @@ pdf_filter_yadatas_marked_contents(fz_context *ctx, pdf_document *doc, pdf_obj *
  		out = fz_new_buffer(ctx, 1024);
  		filter.out = out;
  		filter.ocg = ocg;
@@ -76,7 +78,7 @@
  		proc = pdf_new_buffer_processor(ctx, out, 0, 1);
  		pdf_processor_push_resources(ctx, proc, res);
  		stm = pdf_open_contents_stream(ctx, doc, contents);
-@@ -1991,6 +2015,7 @@
+@@ -1992,6 +2016,7 @@ pdf_filter_yadatas_marked_contents(fz_context *ctx, pdf_document *doc, pdf_obj *
  		pdf_drop_processor(ctx, proc);
  		fz_drop_stream(ctx, stm);
  		fz_drop_buffer(ctx, out);

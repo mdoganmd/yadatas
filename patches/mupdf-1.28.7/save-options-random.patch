@@ -1,11 +1,11 @@
+diff --git a/wrapper/pdf_document.c b/wrapper/pdf_document.c
+index 6b4ba99..01306b4 100644
 --- a/wrapper/pdf_document.c
 +++ b/wrapper/pdf_document.c
-@@ -92,6 +92,21 @@
-         mupdf_save_error(ctx, errptr);
-     }
+@@ -94,6 +94,21 @@ fz_buffer *mupdf_pdf_write_document(fz_context *ctx, pdf_document *pdf, pdf_writ
      return buf;
-+}
-+
+ }
+ 
 +void mupdf_os_random_32(fz_context *ctx, unsigned char *out, mupdf_error_t **errptr)
 +{
 +    fz_try(ctx)
@@ -19,9 +19,13 @@
 +    }
 +    fz_catch(ctx)
 +        mupdf_save_error(ctx, errptr);
- }
- 
++}
++
  void mupdf_pdf_rewrite_images(fz_context *ctx, pdf_document *pdf, int above_dpi, int target_dpi, int quality, mupdf_error_t **errptr)
+ {
+     pdf_image_rewriter_options options = { 0 };
+diff --git a/wrapper/wrapper.h b/wrapper/wrapper.h
+index 518b93a..e061596 100644
 --- a/wrapper/wrapper.h
 +++ b/wrapper/wrapper.h
 @@ -3,6 +3,7 @@

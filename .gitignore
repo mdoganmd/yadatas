@@ -7,8 +7,10 @@ tests/fixtures/generated/
 src-tauri/gen/
 .superpowers/
 crates/mupdf-sys-patched/
+crates/.mupdf-tmp-*/
 e2e/golden/*.new.png
 tests/fixtures/deneme/
 
 # Gerçek UDF örnekleri kişisel veri içerir; yalnız bu bilgisayarda kalır.
 tests/fixtures/udf/
+tests/fixtures/ocr-gercek/

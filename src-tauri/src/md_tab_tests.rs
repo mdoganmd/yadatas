@@ -16,18 +16,18 @@ fn p(d: &Path, n: &str) -> String {
 fn open_returns_stamp_and_flags() {
     let (d, s) = setup("open");
     std::fs::write(d.join("a.md"), b"\xef\xbb\xbf# Ba\xc5\x9f\r\nx\r\n").unwrap();
-    let o = md_open_inner(&s, &p(&d, "a.md")).unwrap();
+    let o = md_open_inner(&s, &p(&d, "a.md"), true).unwrap();
     assert_eq!((o.encoding, o.line_ending, o.text.as_str(), o.file_name.as_str()), ("utf8bom", "crlf", "# Baş\nx\n", "a.md"));
     assert_eq!(o.stamp, stamp(&d.join("a.md")).unwrap().into());
     std::fs::write(d.join("b.txt"), "x").unwrap();
-    assert_eq!(md_open_inner(&s, &p(&d, "b.txt")).err().unwrap().code, "unsupported");
+    assert_eq!(md_open_inner(&s, &p(&d, "b.txt"), true).err().unwrap().code, "unsupported");
 }
 
 #[test]
 fn save_then_status_same() {
     let (d, s) = setup("same");
     let f = p(&d, "a.md");
-    let st = md_save_inner(&s, &f, "a\nb\n", LineEndingDto::Crlf, true, None, false).unwrap();
+    let st = md_save_inner(&s, &f, "a\nb\n", LineEndingDto::Crlf, true, None).unwrap();
     assert_eq!(std::fs::read(&f).unwrap(), b"\xef\xbb\xbfa\r\nb\r\n");
     let r = md_status_inner(&f, st);
     assert_eq!((r.status, r.stamp), ("same", Some(st)));
@@ -37,7 +37,7 @@ fn save_then_status_same() {
 fn external_write_then_status_changed() {
     let (d, s) = setup("changed");
     let f = p(&d, "a.md");
-    let st = md_save_inner(&s, &f, "a", LineEndingDto::Lf, false, None, false).unwrap();
+    let st = md_save_inner(&s, &f, "a", LineEndingDto::Lf, false, None).unwrap();
     std::fs::write(&f, "daha uzun metin").unwrap();
     let r = md_status_inner(&f, st);
     assert_eq!(r.status, "changed");
@@ -49,12 +49,12 @@ fn external_write_then_status_changed() {
 fn delete_then_status_missing() {
     let (d, s) = setup("missing");
     let f = p(&d, "a.md");
-    let st = md_save_inner(&s, &f, "a", LineEndingDto::Lf, false, None, false).unwrap();
+    let st = md_save_inner(&s, &f, "a", LineEndingDto::Lf, false, None).unwrap();
     std::fs::remove_file(&f).unwrap();
     let r = md_status_inner(&f, st);
     assert_eq!((r.status, r.stamp), ("missing", None));
     // Silinmiş dosyaya eski damgayla da yazılır.
-    md_save_inner(&s, &f, "yeni", LineEndingDto::Lf, false, Some(st), false).unwrap();
+    md_save_inner(&s, &f, "yeni", LineEndingDto::Lf, false, Some(st)).unwrap();
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "yeni");
 }
 
@@ -62,22 +62,26 @@ fn delete_then_status_missing() {
 fn save_with_stale_expected_returns_changed_and_keeps_file() {
     let (d, s) = setup("stale");
     let f = p(&d, "a.md");
-    let st = md_save_inner(&s, &f, "a", LineEndingDto::Lf, false, None, false).unwrap();
+    let st = md_save_inner(&s, &f, "a", LineEndingDto::Lf, false, None).unwrap();
     std::fs::write(&f, "dışarıdan").unwrap();
-    let e = md_save_inner(&s, &f, "benim", LineEndingDto::Lf, false, Some(st), false).err().unwrap();
+    let e = md_save_inner(&s, &f, "benim", LineEndingDto::Lf, false, Some(st)).err().unwrap();
     assert_eq!(e.code, "changed_on_disk");
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "dışarıdan");
 }
 
 #[test]
-fn save_force_overwrites() {
-    let (d, s) = setup("force");
+fn save_with_new_stamp_or_none_overwrites() {
+    let (d, s) = setup("overwrite");
     let f = p(&d, "a.md");
-    let st = md_save_inner(&s, &f, "a", LineEndingDto::Lf, false, None, false).unwrap();
+    md_save_inner(&s, &f, "a", LineEndingDto::Lf, false, None).unwrap();
     std::fs::write(&f, "dışarıdan").unwrap();
-    let new = md_save_inner(&s, &f, "benim", LineEndingDto::Lf, false, Some(st), true).unwrap();
+    let seen = stamp(&d.join("a.md")).unwrap().into();
+    let new = md_save_inner(&s, &f, "benim", LineEndingDto::Lf, false, Some(seen)).unwrap();
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "benim");
     assert_eq!(md_status_inner(&f, new).status, "same"); // kendi kaydımız dışarıda değişim sayılmaz
+    std::fs::write(&f, "yine dışarıdan").unwrap();
+    md_save_inner(&s, &f, "son", LineEndingDto::Lf, false, None).unwrap();
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "son");
 }
 
 #[test]
@@ -99,10 +103,24 @@ fn save_pdf_target_open_rejected() {
 fn open_and_save_add_recent() {
     let (d, s) = setup("recent");
     std::fs::write(d.join("a.md"), "x").unwrap();
-    md_open_inner(&s, &p(&d, "a.md")).unwrap();
-    md_save_inner(&s, &p(&d, "b.md"), "y", LineEndingDto::Lf, false, None, false).unwrap();
+    md_open_inner(&s, &p(&d, "a.md"), true).unwrap();
+    md_save_inner(&s, &p(&d, "b.md"), "y", LineEndingDto::Lf, false, None).unwrap();
     let names: Vec<_> = s.recent(5).iter().map(|e| e.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
     assert_eq!(names, ["b.md", "a.md"]);
+}
+
+#[test]
+fn background_open_keeps_recent_order() {
+    let (d, s) = setup("recentbg");
+    std::fs::write(d.join("a.md"), "x").unwrap();
+    std::fs::write(d.join("b.md"), "y").unwrap();
+    let names = || s.recent(5).iter().map(|e| e.path.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+    md_open_inner(&s, &p(&d, "a.md"), true).unwrap();
+    md_open_inner(&s, &p(&d, "b.md"), true).unwrap();
+    md_open_inner(&s, &p(&d, "a.md"), false).unwrap();
+    assert_eq!(names(), ["b.md", "a.md"]);
+    md_open_inner(&s, &p(&d, "a.md"), true).unwrap();
+    assert_eq!(names(), ["a.md", "b.md"]);
 }
 
 #[test]
@@ -143,9 +161,9 @@ fn change_inside_replace_window_is_caught_and_file_kept() {
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "dışarıdan uzun");
     // md_save_inner'ın kendisi: bayat damga yine reddedilir ve geçici dosya kalmaz.
     let (_, s) = setup("window2");
-    let st = md_save_inner(&s, &f.to_string_lossy(), "x", LineEndingDto::Lf, false, None, true).unwrap();
+    let st = md_save_inner(&s, &f.to_string_lossy(), "x", LineEndingDto::Lf, false, None).unwrap();
     std::fs::write(&f, "başka").unwrap();
-    assert_eq!(md_save_inner(&s, &f.to_string_lossy(), "y", LineEndingDto::Lf, false, Some(st), false).err().unwrap().code, "changed_on_disk");
+    assert_eq!(md_save_inner(&s, &f.to_string_lossy(), "y", LineEndingDto::Lf, false, Some(st)).err().unwrap().code, "changed_on_disk");
     assert_eq!(std::fs::read_dir(&d).unwrap().flatten().filter(|e| e.path().is_file()).count(), 1);
 }
 

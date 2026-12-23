@@ -22,6 +22,8 @@ pub(crate) struct DrawState {
     pub missing_glyphs: bool,
     pub saving: bool,
     pub marked_boxes: Vec<i32>,
+    /// Çizilen görsel/imza eklemelerinin XObject adları.
+    pub images: Vec<String>,
     #[cfg(test)]
     pub force_original_embed_fail: bool,
     wrapped: bool,
@@ -971,7 +973,7 @@ fn draw_mark(
 ", false)?;
                 let inserted = page.insert_image(doc, Rect::new(0., 0., rw, rh), source, InsertImageOptions { overlay: false, ..Default::default() });
                 page.insert_contents(doc, open.as_bytes(), false)?;
-                inserted?;
+                state.images.push(inserted?.name);
                 return Ok(());
             }
             // Sayfa içeriği bir kez q/Q ile sarılır: dengesiz bir içerik eklenen görseli bozmasın.
@@ -984,7 +986,7 @@ fn draw_mark(
             // Dengeyi her durumda kapat.
             page.insert_contents(doc, b"Q
 ", true)?;
-            inserted?;
+            state.images.push(inserted?.name);
         }
     }
     Ok(())

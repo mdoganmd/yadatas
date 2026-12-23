@@ -4,6 +4,7 @@ import { t } from "../i18n";
 import type { Tab } from "../tabs/tabs";
 import "./md.css";
 import { findRanges } from "./mdFind";
+import { patchChildren } from "./mdPatch";
 import { MdToc } from "./MdToc";
 import { previewDelay, useMdScreen } from "./useMdScreen";
 
@@ -21,7 +22,14 @@ const sizes = (k: number): Record<string, string> => {
   return { "--md-fs": px(14), "--md-lh": px(21), "--md-h1-fs": px(24), "--md-h1-lh": px(30), "--md-h2-fs": px(17), "--md-h2-lh": px(24), "--md-h3-fs": px(15), "--md-h3-lh": px(22), "--md-code-fs": px(13), "--md-code-lh": px(18), "--md-table-lh": px(19) };
 };
 
-/** `preview`: düzenleme görünümünün canlı önizlemesi (İçindekiler yok, 150 ms gecikmeli yenileme, ayrı kaydırma belleği); `focusHeading`: kaydırılacak başlığın sırası. */
+/** Yüklenemeyen resmin yerine geçen not. */
+function failedNote(img: HTMLImageElement): HTMLElement {
+  const n = document.createElement("span");
+  n.className = "md-imgnote"; n.dataset.kind = "failed"; n.dataset.label = t("md.imageFailed"); n.textContent = img.getAttribute("alt") ?? "";
+  return n;
+}
+
+/** `preview`: düzenleme görünümünün canlı önizlemesi (İçindekiler yok, boyuta göre gecikmeli yenileme, ayrı kaydırma belleği); `focusHeading`: kaydırılacak başlığın sırası. */
 export function MdReader({ tab, onOpenLink, preview = false, focusHeading = null, query = "", current = 0, onTotal }: {
   tab: Pick<Tab, "id" | "path" | "md">; onOpenLink(path: string): void; preview?: boolean; focusHeading?: number | null;
   /** Arama: yalnız kartın metin düğümlerinde aranır (İçindekiler hariç); `current` 0'dan başlar, `onTotal` eşleşme sayısını bildirir. */
@@ -36,6 +44,7 @@ export function MdReader({ tab, onOpenLink, preview = false, focusHeading = null
   const heads = useRef<HTMLElement[]>([]); // yerleştirmede bir kez toplanır
   const placed = useRef(false); // içerik yerleşip kaydırma geri yüklenmeden konum kaydedilmez
   const raf = useRef(0);
+  const failed = useRef(new Set<string>()); // yüklenemeyen resim adresleri: yeni HTML'de de nota çevrilir, karttaki blokla eşit kalsın
   const [active, setActive] = useState<string | null>(null);
   const toc = preview ? undefined : s?.headings;
 
@@ -50,12 +59,12 @@ export function MdReader({ tab, onOpenLink, preview = false, focusHeading = null
   const mark = useCallback(() => {
     raf.current = 0;
     const h = host.current;
-    if (!h) return;
+    if (!h || preview) return; // önizlemede İçindekiler yok
     const edge = h.getBoundingClientRect().top + GAP + 1;
     let cur: string | null = null;
     for (const el of heads.current) { if (el.getBoundingClientRect().top > edge) break; cur = el.id; }
     setActive(cur ?? heads.current[0]?.id ?? null);
-  }, []);
+  }, [preview]);
   const onScroll = () => {
     if (placed.current && host.current) remember(memoId, host.current.scrollTop);
     if (!raf.current) raf.current = requestAnimationFrame(mark);
@@ -72,20 +81,26 @@ export function MdReader({ tab, onOpenLink, preview = false, focusHeading = null
       n.className = "md-error"; n.textContent = t("md.renderFailed");
       c.append(n);
     } else if (s) {
-      c.innerHTML = s.html;
-      c.querySelectorAll("a").forEach((a) => a.setAttribute("draggable", "false"));
-      c.querySelectorAll<HTMLElement>(".md-imgnote").forEach((n) => n.setAttribute("data-label", t(n.dataset.kind === "web" ? "md.imageWeb" : "md.imageFailed")));
-      c.querySelectorAll("img").forEach((img) => img.addEventListener("error", () => {
-        const n = document.createElement("span");
-        n.className = "md-imgnote"; n.dataset.kind = "failed"; n.dataset.label = t("md.imageFailed"); n.textContent = img.getAttribute("alt") ?? "";
-        img.replaceWith(n);
-      }, { once: true }));
+      // Ayrık şablonda hazırlanır (resimler burada yüklenmez), sonra karta girer.
+      const tpl = document.createElement("template");
+      tpl.innerHTML = s.html;
+      const next = tpl.content;
+      next.querySelectorAll("a").forEach((a) => a.setAttribute("draggable", "false"));
+      next.querySelectorAll<HTMLElement>(".md-imgnote").forEach((n) => n.setAttribute("data-label", t(n.dataset.kind === "web" ? "md.imageWeb" : "md.imageFailed")));
+      next.querySelectorAll("img").forEach((img) => {
+        const src = img.getAttribute("src") ?? "";
+        if (failed.current.has(src)) img.replaceWith(failedNote(img));
+        else img.addEventListener("error", () => { failed.current.add(src); img.replaceWith(failedNote(img)); }, { once: true });
+      });
+      heads.current.forEach((h) => h.removeAttribute("tabindex")); // go()'nun izi; kalırsa başlık "değişmiş" sayılır
+      // Okuma görünümü toptan değiştirir: aramanın canlı Range'leri tek tek silmede her adımda güncellenir, saniyeler sürer.
+      if (preview) patchChildren(c, next); else c.replaceChildren(next);
     }
     heads.current = [...c.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6")];
     if (host.current) host.current.scrollTop = scrollMemo.get(memoId) ?? 0;
     placed.current = true;
     mark();
-  }, [s, error, memoId, mark]);
+  }, [s, error, memoId, mark, preview]);
 
   // Arama: blok başına (satır içi işaretleri aşarak) taranır; yazarken ~150 ms gecikir, boşaltmak hemen etkir. Vurgu CSS Custom Highlight API ile.
   const [q, setQ] = useState(query);

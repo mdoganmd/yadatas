@@ -236,4 +236,20 @@ describe("useRecovery", () => {
     await tick(0);
     expect(vi.mocked(mdRecoveryDiscard)).toHaveBeenCalledWith("bk1");
   });
+
+  it("writes an unedited md tab once when its file is deleted and discards the copy when the file returns", async () => {
+    const mdWrite = vi.mocked(mdRecoveryWrite).mockReset().mockResolvedValue("bk1");
+    vi.mocked(mdRecoveryDiscard).mockReset().mockResolvedValue();
+    const backups = new MdBackups(() => {});
+    let s = tabsReducer(initialTabs, { type: "openStart", path: "a.md", fileName: "a.md" });
+    s = tabsReducer(s, { type: "mdOpened", tabId: 1, open: { path: "a.md", fileName: "a.md", text: "# a", encoding: "utf8", lineEnding: "lf", stamp: { size: 3, mtimeMs: 1 } } });
+    const hook = renderHook((tabs) => useRecovery({ tabs, enabled: true, blocked: false, setNotice: vi.fn(), mdBackups: backups }), { initialProps: s.tabs });
+    const gone = tabsReducer(s, { type: "mdGone", tabId: 1, on: true });
+    hook.rerender(gone.tabs);
+    await tick(300_000);
+    expect(mdWrite).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ original: "a.md", text: "# a" }));
+    hook.rerender(tabsReducer(gone, { type: "mdGone", tabId: 1, on: false }).tabs);
+    await tick(0);
+    expect(vi.mocked(mdRecoveryDiscard)).toHaveBeenCalledExactlyOnceWith("bk1");
+  });
 });

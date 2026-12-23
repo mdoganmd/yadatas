@@ -1,8 +1,8 @@
 diff --git a/build.rs b/build.rs
-index 5da1d48..e1b0f3e 100644
+index 0760f40..fba9922 100644
 --- a/build.rs
 +++ b/build.rs
-@@ -40,6 +40,8 @@ fn run() -> Result<()> {
+@@ -43,6 +43,8 @@ fn run() -> Result<()> {
      })?;
  
      let src_dir = current_dir().unwrap().join("mupdf");
@@ -12,10 +12,10 @@ index 5da1d48..e1b0f3e 100644
          PathBuf::from(env::var_os("OUT_DIR").ok_or("Missing OUT_DIR environment variable")?);
  
 diff --git a/mupdf/source/fitz/stream-open.c b/mupdf/source/fitz/stream-open.c
-index 932a140..ba16918 100644
+index 1770e46..7af33e7 100644
 --- a/mupdf/source/fitz/stream-open.c
 +++ b/mupdf/source/fitz/stream-open.c
-@@ -297,7 +297,7 @@ fz_try_open_file(fz_context *ctx, const char *name)
+@@ -300,7 +300,7 @@ fz_try_open_file(fz_context *ctx, const char *name)
  fz_stream *
  fz_open_file_w(fz_context *ctx, const wchar_t *name)
  {

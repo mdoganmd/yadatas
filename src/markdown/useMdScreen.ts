@@ -3,11 +3,8 @@ import { mdImage, mdRender, type MdHeading } from "../api/core";
 
 export interface MdScreenView { html: string; headings: MdHeading[]; webImages: number; failedImages: number }
 
-/** Önizleme gecikmesi metin boyutuyla artar: küçük dosyada 150 ms, ~1 MB'ta 800 ms (her yenileme bütün DOM'u kurar). */
-export const PREVIEW_DELAY_MS = 150;
-const PREVIEW_STEPS: [number, number][] = [[100_000, PREVIEW_DELAY_MS], [250_000, 300], [500_000, 450], [1_000_000, 600]];
-export const PREVIEW_DELAY_MAX_MS = 800;
-export const previewDelay = (len: number): number => PREVIEW_STEPS.find(([below]) => len < below)?.[1] ?? PREVIEW_DELAY_MAX_MS;
+/** Önizleme gecikmesi: küçük metinde 150 ms, 250.000 karakterden sonra 300 ms (yenilemede yalnız değişen bloklar yerleştirilir). */
+export const previewDelay = (len: number): number => (len < 250_000 ? 150 : 300);
 
 /**
  * Metni `delayMs` bekledikten sonra çekirdeğe çizdirir; resim baytlarını anahtar başına bir kez alıp Blob adresine çevirir ve `img/N` adreslerini onlarla değiştirir.
@@ -45,7 +42,7 @@ export function useMdScreen(text: string, path: string | null, delayMs: number):
           const alt = /\balt="([^"]*)"/.exec(tag)?.[1] ?? "";
           return `<span class="md-imgnote" data-kind="failed">${alt}</span>`;
         });
-        // Çıktı aynıysa durum nesnesi korunur: kart DOM'u yeniden kurulmaz.
+        // Çıktı aynıysa durum nesnesi korunur: kart DOM'una dokunulmaz.
         setState((o) => o.error === null && o.screen?.html === html ? o : { screen: { html, headings: s.headings, webImages: s.webImages, failedImages: s.failedImages }, error: null });
       } catch (e) {
         if (mine === seq.current) setState((o) => ({ screen: o.screen, error: String(e) }));

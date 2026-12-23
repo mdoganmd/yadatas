@@ -1,0 +1,14 @@
+diff --git a/mupdf/source/html/html-layout.c b/mupdf/source/html/html-layout.c
+index 0dc1ccd..c5a4148 100644
+--- a/mupdf/source/html/html-layout.c
++++ b/mupdf/source/html/html-layout.c
+@@ -4076,7 +4076,8 @@ draw_skipped_bg_and_borders(fz_context *ctx, fz_html_box *box, float page_top, f
+ 	if (!box)
+ 		return;
+ 
+-	draw_skipped_bg_and_borders(ctx, box->up, page_top, page_bot, dev, ctm, first_entry && box->up->down == box);
++	/* 1.28.7: kok kutuda box->up NULL; yeniden baslayan sayfada cizim cokuyordu. */
++	draw_skipped_bg_and_borders(ctx, box->up, page_top, page_bot, dev, ctm, first_entry && box->up && box->up->down == box);
+ 
+ 	if (!fz_html_box_has_boxes(box))
+ 		return;

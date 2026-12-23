@@ -1,0 +1,35 @@
+diff --git a/mupdf/source/pdf/pdf-op-filter.c b/mupdf/source/pdf/pdf-op-filter.c
+index 75d434e..ee60dba 100644
+--- a/mupdf/source/pdf/pdf-op-filter.c
++++ b/mupdf/source/pdf/pdf-op-filter.c
+@@ -1092,7 +1092,9 @@ segment_to_array(fz_context *ctx, pdf_sanitize_processor *p, unsigned char *seg,
+ 		float ty = scale * (X * -p->tos.tm.b + Y * p->tos.tm.a);
+ 		if (p->tos.fontdesc->wmode == 0)
+ 		{
+-			adjust = tx * p->gstate->pending.text.scale;
++			/* yadatas: tx is Tz-scaled and a TJ number is not, so divide. */
++			float tz = p->gstate->pending.text.scale;
++			adjust = tz != 0 ? tx / tz : 0;
+ 			assert(fabs(ty) < 0.001);
+ 		}
+ 		else
+@@ -2213,7 +2215,8 @@ pdf_filter_squote(fz_context *ctx, pdf_processor *proc, char *str, size_t len)
+ 	if (fz_is_empty_rect(p->gstate->clip_rect))
+ 		return;
+ 
+-	pdf_tos_newline(&p->tos, p->gstate->pending.text.leading);
++	/* yadatas: keep the leading from TD, which sets only gstate->leading. */
++	pdf_tos_newline(&p->tos, p->gstate->leading); /* yadatas: ' */
+ 	filter_show_string(ctx, p, (unsigned char *)str, len);
+ }
+ 
+@@ -2229,7 +2232,8 @@ pdf_filter_dquote(fz_context *ctx, pdf_processor *proc, float aw, float ac, char
+ 
+ 	p->gstate->pending.text.word_space = aw;
+ 	p->gstate->pending.text.char_space = ac;
+-	pdf_tos_newline(&p->tos, p->gstate->pending.text.leading);
++	/* yadatas: keep the leading from TD, as in pdf_filter_squote. */
++	pdf_tos_newline(&p->tos, p->gstate->leading); /* yadatas: " */
+ 	filter_show_string(ctx, p, (unsigned char*)str, len);
+ }
+ 

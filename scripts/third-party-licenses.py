@@ -32,6 +32,7 @@ MUPDF_LIBS = [
     ("MuJS", "ISC", ["thirdparty/mujs/COPYING"]),
     ("Gumbo parser", "Apache-2.0", ["thirdparty/gumbo-parser/COPYING"]),
     ("Brotli", "MIT", ["thirdparty/brotli/LICENSE"]),
+    ("cmark-gfm", "BSD-2-Clause and MIT, see its COPYING", ["thirdparty/cmark-gfm/COPYING"]),
     ("extract (MuPDF docx output)", "AGPL-3.0-or-later", ["thirdparty/extract/COPYING"]),
 ]
 IJG = (

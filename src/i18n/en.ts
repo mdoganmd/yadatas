@@ -845,7 +845,7 @@ export const en: Record<MessageKey, string> = {
   "redact.verified": "The selected content was erased successfully",
   "save.redactVerifyFailed": "The erased content is still in the file; nothing was saved.",
   "redact.mergePending": "Save the erasures first (Apply or Save).",
-  "redact.unsupportedContent": "This area contains content that cannot be erased safely (page {page}); nothing was changed.",
+  "redact.unsupportedContent": "This page's content cannot be erased safely (page {page}); nothing was changed.",
   "redact.unsupportedImage": "An image in the file uses a format that cannot be verified; nothing was saved.",
   "redact.textOnly": "Text only",
   "redact.textOnlyTip": "Images and the background remain. Only text is erased, including text watermarks.",

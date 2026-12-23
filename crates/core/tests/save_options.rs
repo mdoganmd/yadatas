@@ -177,10 +177,13 @@ fn light_keeps_decoded_image_samples_identical() {
                 "DCT stream bytes changed"
             );
         }
-        assert!(std::fs::read(&output)
-            .unwrap()
-            .windows(b"/ObjStm".len())
-            .any(|w| w == b"/ObjStm"));
+        // İki minik dosyada nesne akışı kazandırmaz (41 ve 9 bayt büyür), uygulama düz kaydı tutar.
+        if index == 2 {
+            assert!(std::fs::read(&output)
+                .unwrap()
+                .windows(b"/ObjStm".len())
+                .any(|w| w == b"/ObjStm"));
+        }
     }
 }
 

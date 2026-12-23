@@ -142,6 +142,12 @@ pub(crate) fn unmatched_kept<'a>(lines: &[TextLine], kept: &'a [(char, QuadPt)])
         .collect()
 }
 
+/// Ters denetim: `after`taki her harf `before`da aynı yerde olmalı; olmayanı varsa `true`.
+fn gained_glyph(before: &[TextLine], after: &[TextLine]) -> bool {
+    let after: Vec<_> = after.iter().flat_map(|l| &l.chars).filter(|c| !c.is_gap()).map(|c| (c.c, c.quad)).collect();
+    !unmatched_kept(before, &after).is_empty()
+}
+
 fn glyph_quads(quads: impl Iterator<Item = QuadPt>) -> impl Iterator<Item = QuadPt> {
     let mut owner: Option<QuadPt> = None;
     quads.map(move |q| {
@@ -159,6 +165,11 @@ fn glyphs(line: &TextLine) -> impl Iterator<Item = (char, QuadPt)> + '_ {
     line.chars.iter().map(|c| c.c).zip(glyph_quads(line.chars.iter().map(|c| c.quad)))
 }
 
+/// Uydurma boşluklar dışındaki glifler (Unicode'u boşluk olan gerçek glifler dahil).
+fn real_glyphs(line: &TextLine) -> impl Iterator<Item = (&crate::text::TextChar, QuadPt)> {
+    line.chars.iter().zip(glyphs(line)).filter(|(c, _)| !c.is_gap()).map(|(c, (_, q))| (c, q))
+}
+
 fn text_only_hit(q: &QuadPt, r: &RectPt) -> bool {
     let (x0, y0, x1, y1) = bounds(q);
     text_only_intersects(MRect::new(x0, y0, x1, y1), MRect::new(r.x, r.y, r.x + r.w, r.y + r.h))
@@ -171,11 +182,11 @@ fn text_only_intersects(glyph: MRect, area: MRect) -> bool {
 }
 
 pub(crate) fn letter_in_rects(lines: &[TextLine], rects: &[RectPt]) -> bool {
-    lines.iter().flat_map(glyphs).any(|(c, q)| !c.is_whitespace() && rects.iter().any(|r| center_in(&q, r)))
+    lines.iter().flat_map(real_glyphs).any(|(_, q)| rects.iter().any(|r| center_in(&q, r)))
 }
 
 pub(crate) fn text_only_letter_in_rects(lines: &[TextLine], rects: &[RectPt]) -> bool {
-    lines.iter().flat_map(glyphs).any(|(c, q)| !c.is_whitespace() && rects.iter().any(|r| text_only_hit(&q, r)))
+    lines.iter().flat_map(real_glyphs).any(|(_, q)| rects.iter().any(|r| text_only_hit(&q, r)))
 }
 
 fn removed_text(lines: &[TextLine], rect: &RectPt, text_only: bool) -> Option<String> {
@@ -192,7 +203,8 @@ fn removed_text(lines: &[TextLine], rect: &RectPt, text_only: bool) -> Option<St
 
 fn kept_glyphs(lines: &[TextLine], record: &Applied, frame: SizePt) -> Vec<(char, QuadPt)> {
     let page = RectPt { x: 0., y: 0., w: frame.width, h: frame.height };
-    lines.iter().flat_map(|line| line.chars.iter().zip(glyphs(line))).filter_map(|(c, (_, q))| {
+    lines.iter().flat_map(real_glyphs).filter_map(|(c, q)| {
+        // Boşluk tutulmaz: yazı tipindeki genişliği `/W`den farklıysa süzgeç komşu boşluğu kaldırabilir.
         (!c.c.is_whitespace()
             && center_in(&c.quad, &page)
             && !record.rects.iter().any(|r| center_in(&c.quad, r) || overlaps(bounds(&c.quad), r, EDGE_TOLERANCE))
@@ -678,6 +690,8 @@ fn apply_redactions(doc: &mut PdfDocument, plans: &[PagePlan], pages: &mut [Page
         }
         let mut page = doc.load_pdf_page(plan.page as i32).map_err(mu)?;
         let mut cover = String::new();
+        // Sayaç iş parçacığına özgüdür; önceki bir işten kalan sayılmasın.
+        doc.take_redact_anomalies().map_err(mu)?;
         for (text_only, options) in [(false, COVER_OPTIONS), (true, TEXT_ONLY_OPTIONS)] {
             let mut ours = Vec::new();
             for (draft, rect) in plan.drafts.iter().zip(&done.rects).filter(|(d, _)| (d.fill == Fill::TextOnly) == text_only) {
@@ -703,6 +717,9 @@ fn apply_redactions(doc: &mut PdfDocument, plans: &[PagePlan], pages: &mut [Page
             page.insert_contents(doc, cover.as_bytes(), true).map_err(mu)?;
         }
         done.record.touched = doc.take_touched_spans().map_err(mu)?;
+        if doc.take_redact_anomalies().map_err(mu)? != 0 {
+            return Err(CoreError::RedactUnsupportedContent(plan.index));
+        }
     }
     Ok(())
 }
@@ -777,6 +794,7 @@ impl Workspace {
         page_obj.dict_delete("Annots").map_err(mu)?;
         page_obj.dict_delete("Thumb").map_err(mu)?;
         doc.take_touched_spans().map_err(mu)?;
+        doc.take_redact_anomalies().map_err(mu)?;
         let applied = (|| -> R<bool> {
             let mut page = doc.load_pdf_page(number)?;
             let annot = page.add_redact_annotation(area)?;
@@ -785,6 +803,9 @@ impl Workspace {
         doc.take_touched_spans().map_err(mu)?;
         if !applied.map_err(|e| redaction_apply_error(e, index))? {
             return Err(CoreError::EditRefused(EditRefusal::NeighbourGlyphs));
+        }
+        if doc.take_redact_anomalies().map_err(mu)? != 0 {
+            return Err(CoreError::RedactUnsupportedContent(index));
         }
         page_obj.dict_delete("Annots").map_err(mu)?;
         if let Some(saved) = saved {
@@ -1103,6 +1124,11 @@ impl Workspace {
                 let size = src.sizes[plan.page as usize];
                 let earlier = self.applied.iter().find(|a| a.page == (s, plan.page)).map(|a| a.removed.clone()).unwrap_or_default();
                 page.record.left = check_page(&copy.doc, size, plan.page, &page.record, &earlier).map_err(|_| CoreError::RedactFailed(plan.index))?;
+                // Yalnız sayfa içeriği; `src` bu turdan önceki hâldir (önceki Sil'ler dahil).
+                let content = |doc: &Document| frame_lines_with(doc, size, plan.page, false).map(|x| x.0).map_err(|_| CoreError::RedactFailed(plan.index));
+                if gained_glyph(&content(&src.doc)?, &content(&copy.doc)?) {
+                    return Err(CoreError::RedactFailed(plan.index));
+                }
             }
             // Bekleyen eklemesi olan sayfanın silinmiş kopyadaki dosya açıklamaları: okunamazsa bayat ekleme taşımak yerine Sil başarısız olur.
             for plan in list.iter().filter(|p| self.mark_snapshot.contains_key(&(s, p.page))) {
@@ -1247,3 +1273,35 @@ pub(crate) fn write_source_copy(doc: &mut PdfDocument, encrypted: bool) -> Resul
     Ok(bytes)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::TextChar;
+    use crate::PointPt;
+
+    fn line(chars: &[(char, f32)]) -> Vec<TextLine> {
+        let p = |x, y| PointPt { x, y };
+        let glyph = |&(c, x): &(char, f32)| TextChar { c, synthetic: c == ' ', quad: QuadPt { ul: p(x, 0.), ur: p(x + 5., 0.), ll: p(x, 10.), lr: p(x + 5., 10.) } };
+        vec![TextLine { chars: chars.iter().map(glyph).collect() }]
+    }
+
+    #[test]
+    fn gained_glyph_sees_moved_and_duplicated_letters() {
+        let before = line(&[('V', 0.), ('e', 6.), ('e', 6.)]);
+        assert!(!gained_glyph(&before, &line(&[('e', 6.), ('e', 6.005), (' ', 90.)])));
+        assert!(gained_glyph(&before, &line(&[('V', 40.)])));
+        assert!(gained_glyph(&before, &line(&[('V', 0.), ('V', 0.)])));
+    }
+
+    /// Unicode'u boşluk olan gerçek glif (uydurma değil) denetimlerde harf sayılır.
+    #[test]
+    fn real_space_glyph_counts_as_a_letter() {
+        let at = |x: f32| {
+            let mut lines = line(&[(' ', x)]);
+            lines[0].chars[0].synthetic = false;
+            lines
+        };
+        assert!(gained_glyph(&at(0.), &at(40.)));
+        assert!(letter_in_rects(&at(0.), &[RectPt { x: 0., y: 0., w: 5., h: 10. }]));
+    }
+}

@@ -9,7 +9,7 @@ $pw = 'deneme123'
 function Remove-Old($names) {
     foreach ($n in $names) { Remove-Item -LiteralPath (Join-Path $out $n) -ErrorAction SilentlyContinue }
 }
-Remove-Old 'metin.docx', 'eski.doc', 'metin.rtf', 'metin.odt', 'makrolu.docm', 'sifreli.docx', 'tablo.xlsx', 'bos.xlsx', 'sifreli.xlsx', 'sunum.pptx', 'sifreli.pptx', 'bozuk.docx'
+Remove-Old 'metin.docx', 'eski.doc', 'metin.rtf', 'metin.odt', 'makrolu.docm', 'sifreli.docx', 'tablo.xlsx', 'bos.xlsx', 'sifreli.xlsx', 'sunum.pptx', 'sifreli.pptx', 'uzun-sunu.pptx', 'bozuk.docx'
 
 # ---- Word ----
 $word = New-Object -ComObject Word.Application
@@ -110,6 +110,17 @@ try {
     $s.Shapes.Item(1).TextFrame.TextRange.Text = 'Şifreli sunu'
     $pres.Password = $pw
     $pres.SaveAs((Join-Path $out 'sifreli.pptx'), 24)
+    $pres.Close()
+
+    # Uzun sunu: zaman aşımı testinde dönüşüm sınırdan kat kat uzun sürsün.
+    $pres = $pp.Presentations.Add(0)
+    $layout = $pres.SlideMaster.CustomLayouts.Item(2)
+    for ($i = 1; $i -le 300; $i++) {
+        $s = $pres.Slides.AddSlide($i, $layout)
+        $s.Shapes.Item(1).TextFrame.TextRange.Text = "Slayt $i"
+        $s.Shapes.Item(2).TextFrame.TextRange.Text = ('Zaman aşımı denemesi için düz metin. ' * 15)
+    }
+    $pres.SaveAs((Join-Path $out 'uzun-sunu.pptx'), 24)
     $pres.Close()
 }
 finally {

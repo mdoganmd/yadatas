@@ -80,7 +80,7 @@ pub(crate) fn render_udf_with(
     let page = &content.page;
     let mut measure = Measure::new(&fonts.0);
     let mut images = StoryImages::new();
-    let mut builder = HtmlBuilder::new(&mut measure, &mut images);
+    let mut builder = HtmlBuilder::new(&mut measure, &mut images, page.width_pt - page.left - page.right);
     let body = format!("<html><body>{}</body></html>", builder.blocks(&content.body));
     let wrap = |blocks: &[super::Block], b: &mut HtmlBuilder| (!blocks.is_empty()).then(|| format!("<html><body>{}</body></html>", b.blocks(blocks)));
     let header_html = content.header.as_ref().and_then(|h| wrap(&h.blocks, &mut builder).map(|html| (h.start_page, html)));

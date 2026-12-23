@@ -1,7 +1,8 @@
 //! Markdown → PDF (uygulamanın md_pdf'i) → Markdown (md_export): yapı işaretleri geri gelir.
 use super::{page_model, to_markdown, ImageSink, MdOptions, PageModel};
 use crate::md_pdf::{convert_markdown, MdFileOutcome, PageSetup};
-use mupdf::Document;
+use mupdf::text_page::TextBlockType;
+use mupdf::{Document, TextPageFlags};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
@@ -36,6 +37,59 @@ fn round_trip(markdown: &str) -> String {
 /// Yalnız harf ve rakamlar (Markdown işaretleri ve boşluklar yok sayılır).
 fn letters(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// Çizgi (`S`) ve dolgu (`re f`) ile çizilen ince çizgiler gerçek kalınlıklarıyla bildirilir (MuPDF 1.28 çizgileri iki kez
+/// genişletiyordu; yama geri aldı): üstü çizili yazı ve çizgili tablo bulunur.
+#[test]
+fn stroked_and_filled_rules_keep_their_thickness() {
+    for w in [0.5_f32, 1., 2.] {
+        // Üstte çizgiyle, altında dolguyla çizilmiş üstü çizili yazı; en altta 3x2'lik çizgili tablo.
+        // Çizgi kutusu uçlarda da yarım kalınlık taşar (1.27.2 de böyleydi); çizgi yazıdan 1 pt içeride başlar.
+        let mut content = format!("BT /F1 18 Tf 50 260 Td (MMMM) Tj 0 -40 Td (WWWW) Tj ET {w} w 51 266.5 m 109 266.5 l S 50 {} 68 {w} re f ", 226.5 - w / 2.);
+        for y in [40, 60, 80, 100] {
+            content.push_str(&format!("50 {y} m 250 {y} l S "));
+        }
+        for x in [50, 150, 250] {
+            content.push_str(&format!("{x} 40 m {x} 100 l S "));
+        }
+        for (row, y) in [86, 66, 46].into_iter().enumerate() {
+            content.push_str(&format!("BT /F1 10 Tf 60 {y} Td (ad{row}) Tj 100 0 Td (deger{row}) Tj ET "));
+        }
+        let pdf = format!(
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >> endobj\n4 0 obj << /Length {} >>\nstream\n{content}\nendstream endobj\n5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\ntrailer << /Root 1 0 R >>\n",
+            content.len()
+        );
+        let doc = Document::from_bytes(pdf.as_bytes(), "pdf").unwrap();
+        let page = doc.load_page(0).unwrap();
+        let text = page.to_text_page(TextPageFlags::COLLECT_VECTORS).unwrap();
+        let thin: Vec<f32> = text.blocks().filter(|b| b.r#type() == TextBlockType::Vector).map(|b| {
+            let r = b.bounds();
+            (r.x1 - r.x0).min(r.y1 - r.y0)
+        }).collect();
+        eprintln!("w={w}: {thin:?}");
+        assert!(thin.len() >= 9 && thin.iter().all(|t| (t - w).abs() < 0.01), "w={w}: {thin:?}");
+        let mut sink = ImageSink::new(&std::env::temp_dir());
+        let model = page_model(&page, &[], &mut sink).unwrap();
+        let out = to_markdown(&[model], &MdOptions { strip_headers: false, images_dir: "g".into() });
+        assert!(out.contains("~~MMMM~~") && out.contains("~~WWWW~~"), "w={w}\n{out}");
+        assert!(out.contains("| ad1 | deger1 |"), "w={w}\n{out}");
+    }
+}
+
+/// Eğri olarak çizilen düz çizginin kutusu sıfır yüksekliklidir; o da çizgi kalınlığıyla bildirilir. Ayrı sayfada:
+/// tablonun üstünde başka bir çizgi onu örterdi.
+#[test]
+fn straight_rule_drawn_as_a_curve_keeps_its_box() {
+    let content = "1 w 50 100 m 100 100 200 100 250 100 c S";
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >> endobj\n4 0 obj << /Length {} >>\nstream\n{content}\nendstream endobj\ntrailer << /Root 1 0 R >>\n",
+        content.len()
+    );
+    let doc = Document::from_bytes(pdf.as_bytes(), "pdf").unwrap();
+    let text = doc.load_page(0).unwrap().to_text_page(TextPageFlags::COLLECT_VECTORS).unwrap();
+    let thick: Vec<f32> = text.blocks().filter(|b| b.r#type() == TextBlockType::Vector).map(|b| b.bounds().height()).collect();
+    assert!(thick.len() == 1 && (thick[0] - 1.).abs() < 0.01, "{thick:?}");
 }
 
 #[test]

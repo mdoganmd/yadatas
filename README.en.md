@@ -58,7 +58,7 @@ npm run tauri build
 ```
 
 - `setup-dev.ps1` installs nothing system-wide; it only works inside the project folder.
-- `setup-mupdf-sys.ps1` takes the `mupdf-sys` 0.8.0 crate from the local cargo cache, verifies its checksum, unpacks it into `crates/mupdf-sys-patched` and applies the patches under `patches/`. If the crate is not in the cache it runs `cargo fetch` once (its only network step).
+- `setup-mupdf-sys.ps1` takes the `mupdf-sys` 0.8.0 crate from the local cargo cache, replaces the MuPDF inside it with the official 1.28.7 source, applies the patches under `patches/mupdf-1.28.7/` and puts the result in `crates/mupdf-sys-patched`. Both checksums are verified (MuPDF source `mupdf-1.28.7-source.tar.gz`, SHA-256 `4052527c5064dc15033f8c2d842665afd409be520c9f52945ef703e5dec9d3ea`). The network is used only for a missing file: one `cargo fetch` for the crate, and one download of the MuPDF source (69 MB, hash-checked) from the `ArtifexSoftware/mupdf-downloads` repository on GitHub (kept in `.devtools/downloads/`).
 - The installer is produced under `target/release/bundle/nsis/`.
 - Optional: if `link.exe` hangs during the build, run `cargo` commands with `-j 2`.
 - If `CARGO_TARGET_DIR` is set in your environment it overrides the `target-dir` setting in `.cargo/config.toml`; leave it unset.

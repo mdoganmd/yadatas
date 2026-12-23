@@ -56,7 +56,7 @@ npm run tauri build
 ```
 
 - `setup-dev.ps1` sisteme bir şey kurmaz; yalnız proje klasöründe çalışır.
-- `setup-mupdf-sys.ps1`, `mupdf-sys` 0.8.0 crate'ini yerel cargo önbelleğinden alıp sağlama toplamını denetler, `crates/mupdf-sys-patched` içine açar ve `patches/` altındaki yamaları uygular. Crate önbellekte yoksa bir kez `cargo fetch` çalıştırır (tek ağ adımı budur).
+- `setup-mupdf-sys.ps1`, `mupdf-sys` 0.8.0 crate'ini yerel cargo önbelleğinden alır, içindeki MuPDF'i resmi 1.28.7 kaynağıyla değiştirir, `patches/mupdf-1.28.7/` altındaki yamaları uygular ve sonucu `crates/mupdf-sys-patched` içine koyar. İkisinin de sağlama toplamı denetlenir (MuPDF kaynağı `mupdf-1.28.7-source.tar.gz`, SHA-256 `4052527c5064dc15033f8c2d842665afd409be520c9f52945ef703e5dec9d3ea`). Ağ yalnız eksik dosya için kullanılır: crate için bir kez `cargo fetch`, MuPDF kaynağı için GitHub'daki `ArtifexSoftware/mupdf-downloads` deposundan bir kez indirme (69 MB, sağlama toplamı denetlenir) (`.devtools/downloads/` içinde saklanır).
 - Kurulum dosyası `target/release/bundle/nsis/` altında oluşur.
 - İsteğe bağlı: derleme sırasında `link.exe` takılırsa `cargo` komutlarını `-j 2` ile çalıştırın.
 - Ortamda `CARGO_TARGET_DIR` tanımlıysa `.cargo/config.toml` içindeki `target-dir` ayarını geçersiz kılar; tanımlı bırakmayın.

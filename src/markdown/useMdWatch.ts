@@ -45,7 +45,7 @@ export function useMdWatch(deps: Deps) {
             return;
           }
           if (!c.dirty) { // temiz: sessizce yeni hal (kaydırma ve imleç mdReloaded'da korunur)
-            const o = await mdOpen(path);
+            const o = await mdOpen(path, false);
             c = cur();
             if (c && !c.dirty) dispatch({ type: "mdReloaded", tabId: x.id, open: o });
             return;

@@ -273,7 +273,8 @@ export function tabsReducer(s: TabsState, a: TabsAction): TabsState {
     case "mdConflict":
       return patch(s, a.tabId, (t) => withMd(t, (m) => ({ ...m, conflict: a.on })));
     case "mdGone":
-      return patch(s, a.tabId, (t) => withMd(t, (m) => ({ ...m, diskGone: a.on })));
+      // Sayaç ilerler ki düzenlenmemiş sekme de (artık tek kopya olabilir) kurtarma kopyasına yazılsın.
+      return patch(s, a.tabId, (t) => withMd(a.on ? { ...t, ...editRevision(t) } : t, (m) => ({ ...m, diskGone: a.on })));
     case "mdKeep":
       return patch(s, a.tabId, (t) => withMd(t, (m) => ({ ...m, stamp: a.stamp ?? m.stamp, conflict: false, kept: true })));
     case "mdBackup":

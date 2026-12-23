@@ -401,7 +401,8 @@ select option{background:var(--select-option-bg);color:var(--text)}
 .fly .frow.pinned .pin .ic{color:var(--accent);fill:var(--accent)}
 
 /* Sayfaları düzenle penceresi (mockups/1c/sayfalari-duzenle/c.html; Vazgeç/Uygula alt sağda, ekle + geri al/yinele üst sağda) */
-.org-scrim{position:absolute;inset:0;z-index:15;background:var(--scrim);display:grid;place-items:center}
+/* Izgara izi çift pikseldir: tek ölçülü pencerede ortalanan kart yarım piksele düşmesin. */
+.org-scrim{position:absolute;inset:0;z-index:15;background:var(--scrim);display:grid;grid-template:round(down,100%,2px) / round(down,100%,2px);place-items:center}
 .org-modal{position:relative;width:var(--org-modal-w);height:var(--org-modal-h);max-width:var(--org-modal-max-w);background:var(--glass-strong);display:flex;flex-direction:column;overflow:hidden}
 .org-scrim[hidden]{display:none}
 .org-modal:focus{outline:0}
@@ -451,7 +452,8 @@ select option{background:var(--select-option-bg);color:var(--text)}
 .org-pw .pwpage{padding:var(--sp-5);background:none}
 
 /* Kaydet / kapat iletişim kutuları (mockups/1c/kaydet/ilk-kayit.html?v=a, kapat.html?v=a) */
-.dlg-scrim{position:absolute;inset:0;z-index:var(--z-dialog);background:var(--scrim);display:grid;place-items:center}
+/* Çift piksel iz (.org-scrim gibi); kartın doğal boyutu izi büyütmez, dar ve alçak pencerede max-width/max-height işler. `safe`: sığmayan kartın üstü kırpılmaz. */
+.dlg-scrim{position:absolute;inset:0;z-index:var(--z-dialog);background:var(--scrim);display:grid;grid-template:round(down,100%,2px) / round(down,100%,2px);place-items:safe center}
 .dlg{width:var(--dlg-w);height:calc-size(auto,round(up,size,var(--sp-half)));max-width:calc(100% - 2*var(--sp-5));padding:var(--dlg-pad);background:var(--glass-strong)}
 :root[data-backdrop=acrylic] :is([role=dialog],[role=alertdialog]){background-color:var(--backdrop-dialog)}
 .dlg:focus{outline:0}
@@ -780,8 +782,6 @@ select option{background:var(--select-option-bg);color:var(--text)}
 .pr-note .ic{width:var(--set-ic);height:var(--set-ic);color:var(--accent);margin-top:var(--hairline)}
 .pr-err{margin:0;color:var(--danger);font-size:var(--fs-small)}
 .pr-settings{height:var(--pr-ctrl-h);padding:0 var(--sp-3);font-size:var(--fs-set-btn);white-space:nowrap;flex:none}
-/* Kartın doğal boyutu ızgarayı büyütmesin (dar ve alçak pencerede max-width/max-height işlesin). */
-.pr-scrim{grid-template:minmax(0,1fr) / minmax(0,1fr)}
 /* 1068 px = --pr-dlg-w + 2 × --sp-5 */
 @media (width < 1068px){
   .pr-head{padding:var(--dlg-gap-body) var(--dlg-pad)}
@@ -1021,7 +1021,7 @@ select option{background:var(--select-option-bg);color:var(--text)}
 .not-btns .btn.dng{background:var(--danger-soft);color:var(--danger)}
 
 /* 2A Task 10: imza penceresi (imza.html C), imza izi (imza-izi.html C), Ayarlar'da saklanan imzalar (ayarlar-imza.html C) */
-.sig-dlg{position:relative;width:620px;max-width:calc(100% - 2*var(--sp-5));padding:0;overflow:hidden;background:var(--glass-strong);display:flex;flex-direction:column}
+.sig-dlg{position:relative;width:620px;height:calc-size(auto,round(up,size,var(--sp-half)));max-width:calc(100% - 2*var(--sp-5));padding:0;overflow:hidden;background:var(--glass-strong);display:flex;flex-direction:column}
 .sig-main-h{display:flex;justify-content:flex-end;align-items:center;height:round(down,calc(var(--fs-pw-title) * var(--ann-scale)),2px);margin-bottom:var(--dlg-gap-title)}
 .sig-main-h .ib{margin:calc(-1 * var(--sp-2)) calc(-1 * var(--sp-2)) calc(-1 * var(--sp-2)) 0}
 .sig-split{display:flex;min-height:368px}

@@ -49,7 +49,7 @@ describe("md tabs", () => {
     s = tabsReducer(s, { type: "mdSaved", tabId: 1, path: "D:\n\a.md", fileName: "a.md", stamp: { size: 1, mtimeMs: 2 } });
     expect(activeTab(s)!.md).toMatchObject({ encoding: "utf8", bom: false });
     s = tabsReducer(s, { type: "mdGone", tabId: 1, on: true });
-    expect(activeTab(s)).toMatchObject({ dirty: true, md: { diskGone: true } });
+    expect(activeTab(s)).toMatchObject({ dirty: true, editRev: 1, md: { diskGone: true } }); // sayaç ilerler: kurtarma kopyası yazılır
     s = tabsReducer(s, { type: "mdGone", tabId: 1, on: false });
     s = tabsReducer(s, { type: "mdKeep", tabId: 1, stamp: { size: 9, mtimeMs: 9 } });
     expect(activeTab(s)).toMatchObject({ dirty: true, md: { stamp: { size: 9, mtimeMs: 9 }, conflict: false, kept: true } }); // Benimkini koru: dosya silinmiş/farklıyken sekme kirli kalır

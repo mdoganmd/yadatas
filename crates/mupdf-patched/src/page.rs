@@ -106,6 +106,8 @@ impl Page {
                 x1: 0.0,
                 y1: 0.0,
             },
+            // Yalnız tablo arama bayrağıyla okunur (1.28); biz istemiyoruz.
+            table_hunt_options: unsafe { std::mem::zeroed() },
         };
 
         let inner = unsafe {

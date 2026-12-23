@@ -2,6 +2,7 @@
 //! Dış denetimler (`leaks`, `kept_outside`) doğrulayıcının kodunu kullanmaz: testin kendi basit aramasıdır.
 use crate::drafts::{DraftOp, Fill};
 use crate::produce::{final_options, Hooks};
+use crate::redact_tests::{assert_kept, contains_anywhere, flat};
 use crate::redact_verify::file_leaks;
 use crate::workspace::{SaveTarget, Workspace};
 use crate::{CoreError, PageRef, RectPt, BACKUP_LIMIT_BYTES};
@@ -1897,11 +1898,11 @@ fn ligature_continuation_does_not_count_as_a_letter_in_the_rect() {
     use crate::{PointPt, QuadPt};
     let quad = |x0: f32, x1: f32| QuadPt { ul: PointPt { x: x0, y: 0. }, ur: PointPt { x: x1, y: 0. }, ll: PointPt { x: x0, y: 10. }, lr: PointPt { x: x1, y: 10. } };
     // "ﬁ": f (10..20) ve devam harfi i, sıfır genişlikli, sağ kenarda (x=20).
-    let ligature = |extra: Option<TextChar>| TextLine { chars: [TextChar { c: 'f', quad: quad(10., 20.) }, TextChar { c: 'i', quad: quad(20., 20.) }].into_iter().chain(extra).collect() };
+    let ligature = |extra: Option<TextChar>| TextLine { chars: [TextChar { c: 'f', synthetic: false, quad: quad(10., 20.) }, TextChar { c: 'i', synthetic: false, quad: quad(20., 20.) }].into_iter().chain(extra).collect() };
     let beside = r(20., 0., 20., 10.); // harfin hemen yanında: devam noktası bu alanın kenarında
     assert!(!crate::redact::letter_in_rects(&[ligature(None)], &[beside]));
     // Alanın içinde duran gerçek sıfır genişlikli harf yine yakalanır.
-    assert!(crate::redact::letter_in_rects(&[ligature(Some(TextChar { c: 'x', quad: quad(30., 30.) }))], &[beside]));
+    assert!(crate::redact::letter_in_rects(&[ligature(Some(TextChar { c: 'x', synthetic: false, quad: quad(30., 30.) }))], &[beside]));
     // Harfin kendisi alandaysa devam harfi de onunla sayılır.
     assert!(crate::redact::letter_in_rects(&[ligature(None)], &[r(5., 0., 10., 10.)]));
 }
@@ -2654,4 +2655,371 @@ fn textonly_verify_catches_leak() {
     let hooks = Hooks { leak_redacted: true, ..Default::default() };
     assert_eq!(ws.save(SaveTarget::As(out.clone()), BACKUP_LIMIT_BYTES, &hooks, false, Default::default()).unwrap_err(), CoreError::RedactVerifyFailed);
     assert!(!out.exists());
+}
+
+// ---------------------------------------------------------------- MuPDF 1.28: süzgecin yeni harf konumlandırması
+
+/// `word` sözcüğünün harflerini kaplayan dikdörtgen (komşu harflere ve satırlara değmesin diye kenarlardan içeri).
+fn word_rect(chars: &[crate::text::TextChar], word: &str) -> RectPt {
+    let text: String = chars.iter().map(|c| c.c).collect();
+    let at = text[..text.find(word).unwrap()].chars().count();
+    let (first, last) = (&chars[at].quad, &chars[at + word.chars().count() - 1].quad);
+    r(first.ul.x + 1., first.ul.y + 5., last.ur.x - first.ul.x - 2., first.ll.y - first.ul.y - 10.)
+}
+
+/// `Veli` silinip kaydedilir: metin dosyada kalmaz, silinmeyen harfler yerinden oynamaz.
+fn erase_veli_keeps_rest(tag: &str, content: &[u8]) {
+    erase_word_keeps_rest(tag, &ctl(content, "", None), "Veli");
+}
+
+/// Aynısı, hazır dosya ve sözcükle. Tek harflik sözcük dosyanın baytlarında aranmaz (her yerde geçer).
+fn erase_word_keeps_rest(tag: &str, bytes: &[u8], word: &str) {
+    let dir = Dir::new(tag);
+    let input = dir.write("in.pdf", bytes);
+    let mut ws = open(&input, None);
+    let before = flat(&ws.page_text(0).unwrap());
+    let area = word_rect(&before, word);
+    ws.apply_draft(DraftOp::Add(vec![(0, area, Fill::White)])).unwrap();
+    ws.erase().unwrap();
+    let after = flat(&ws.page_text(0).unwrap());
+    assert!(!after.iter().map(|c| c.c).collect::<String>().contains(word));
+    assert!(assert_kept(&before, &after, &[area]) > 0);
+    let out = dir.path("out.pdf");
+    assert!(save_as(&mut ws, &out, false).unwrap().redaction_verified);
+    if word.chars().count() > 1 {
+        assert!(leaks(&out, None, word, None).is_empty());
+        assert!(!contains_anywhere(&open_pdf(&out, None), word));
+    }
+}
+
+/// Gömülü yazı tipinde boşluk `.notdef`e gider: yazı tipindeki genişliği (750) `/W`den (278) farklıdır ve süzgeç komşu
+/// boşluğu da kaldırabilir. Kaybolan boşluk ret nedeni değildir.
+#[test]
+fn erase_word_beside_notdef_space_succeeds() {
+    let windows = PathBuf::from(std::env::var_os("WINDIR").unwrap());
+    let arial = std::fs::read(windows.join("Fonts").join("arial.ttf")).unwrap();
+    let font = mupdf::Font::from_bytes("Arial", &arial).unwrap();
+    let gid = |c: u8| if c == b' ' { 0 } else { font.encode_character(c.into()).unwrap() };
+    assert_eq!((font.advance_glyph(0).unwrap() * 1000.).round(), 750.);
+    // CID = ASCII kodu.
+    let map: Vec<u8> = (0..128u8).flat_map(|c| (gid(c) as u16).to_be_bytes()).collect();
+    let widths: String = (32..127u8).map(|c| {
+        let w = if c == b' ' { 278. } else { (font.advance_glyph(gid(c)).unwrap() * 1000.).round() };
+        format!("{w} ")
+    }).collect();
+    let cmap = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /T def /CMapType 2 def \
+1 begincodespacerange <0000> <FFFF> endcodespacerange \
+1 beginbfrange <0020> <007E> <0020> endbfrange \
+endcmap CMapName currentdict /CMap defineresource pop end end";
+    let text: String = "Ali Veli Can".bytes().map(|c| format!("{c:04X}")).collect();
+    let bytes = pdf(
+        &[
+            d("<< /Type /Catalog /Pages 2 0 R >>"),
+            d("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            d(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] {FONT_RES} /Contents 4 0 R >>")),
+            s("", format!("BT /F1 20 Tf 72 700 Td <{text}> Tj ET").as_bytes()),
+            d("<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Arial /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 7 0 R >>"),
+            d(&format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+Arial /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /W [32 [{widths}]] /FontDescriptor 8 0 R /CIDToGIDMap 10 0 R >>")),
+            s("", cmap),
+            d("<< /Type /FontDescriptor /FontName /ABCDEF+Arial /Flags 32 /FontBBox [-665 -325 2000 1006] /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 /FontFile2 9 0 R >>"),
+            s("", &arial),
+            s("", &map),
+        ],
+        "",
+    );
+    erase_word_keeps_rest("notdef-space", &bytes, "Veli");
+}
+
+#[test]
+fn erase_middle_word_of_kerned_tj_array_keeps_rest() {
+    erase_veli_keeps_rest("kerned-tj", b"BT /F1 20 Tf 72 700 Td [(Ali Ve) 30 (li ) -120 (Can)] TJ ET");
+}
+
+#[test]
+fn erase_middle_word_with_word_spacing_keeps_rest() {
+    erase_veli_keeps_rest("tw", b"BT /F1 20 Tf 7 Tw 72 700 Td [(Ali Veli Can)] TJ ET");
+}
+
+#[test]
+fn erase_on_tstar_line_keeps_other_lines() {
+    erase_veli_keeps_rest("tstar", b"BT /F1 20 Tf 40 TL 72 700 Td (Ali Bir) Tj T* [(Ali Veli Iki)] TJ T* (Can Uc) Tj ET");
+}
+
+/// Satır aralığı yalnız `TD` ile verilir, sonraki satırlar `'` ile yazılır.
+#[test]
+fn erase_on_quote_line_after_td_leading_keeps_other_lines() {
+    erase_veli_keeps_rest("td-quote", b"BT /F1 20 Tf 72 700 Td (Ali) Tj 0 -40 TD (Bir) Tj (Veli Iki) ' (Can Uc) ' ET");
+}
+
+/// Aynısı `"` ile.
+#[test]
+fn erase_on_double_quote_line_after_td_leading_keeps_other_lines() {
+    erase_veli_keeps_rest("td-dquote", b"BT /F1 20 Tf 72 700 Td (Ali) Tj 0 -40 TD (Bir) Tj 3 1 (Veli Iki) \" 3 1 (Can Uc) \" ET");
+}
+
+/// Yatay ölçek (`Tz`) 100 değilken `TJ` dizisinde kalan parçalar yerinde durmalı.
+#[test]
+fn erase_word_of_scaled_tj_array_keeps_rest() {
+    erase_veli_keeps_rest("tz-tj", b"BT /F1 20 Tf 50 Tz 72 700 Td [(Ali ) -80 (Veli ) -120 (Can)] TJ ET");
+}
+
+/// Yalnız kırpma için yazılmış (Tr 7), `ET`'i eksik metin: silme ya kaldırmalı ya da reddetmeli.
+#[test]
+fn clip_only_text_without_et_is_removed_or_refused() {
+    let dir = Dir::new("tr7-no-et");
+    let input = dir.write("in.pdf", &ctl(b"BT /F1 20 Tf 7 Tr 72 700 Td (Gizli) Tj", "", None));
+    let mut ws = open(&input, None);
+    ws.apply_draft(DraftOp::Add(vec![(0, r(60., 120., 120., 30.), Fill::White)])).unwrap();
+    if ws.erase().is_err() {
+        return;
+    }
+    let out = dir.path("out.pdf");
+    if save_as(&mut ws, &out, false).is_ok() {
+        assert!(!contains_anywhere(&open_pdf(&out, None), "Gizli"));
+    }
+}
+
+#[test]
+fn erase_word_inside_one_tj_string_keeps_rest() {
+    erase_veli_keeps_rest("one-tj", b"BT /F1 20 Tf 72 700 Td [(Ali Veli Can)] TJ ET");
+}
+
+#[test]
+fn erase_word_inside_one_scaled_tj_string_keeps_rest() {
+    erase_veli_keeps_rest("one-tz-tj", b"BT /F1 20 Tf 50 Tz 72 700 Td [(Ali Veli Can)] TJ ET");
+}
+
+/// Metin matrisinin determinantı çok küçük (0,0004): aralıklar yine korunmalı, süreç düşmemeli.
+#[test]
+fn erase_word_under_tiny_text_matrix_keeps_rest() {
+    erase_veli_keeps_rest("tiny-tm", b"BT /F1 600 Tf 0.02 0 0 0.02 72 700 Tm [(Ali ) -80 (Veli ) -120 (Can)] TJ ET");
+}
+
+/// `Tj` ile tek silinen harf: sonraki `Tj` yerinde kalmalı.
+#[test]
+fn erase_single_letter_between_tj_keeps_rest() {
+    erase_word_keeps_rest("one-letter", &ctl(b"BT /F1 20 Tf 72 700 Td (Ali V) Tj (Can) Tj ET", "", None), "V");
+}
+
+/// Tek sayfa ve `/Fm0` adlı tek Form; ikisi de aynı yazı tipini (nesne 5) adıyla bilir.
+fn with_form(page: &[u8], bbox: &str, form: &[u8]) -> Vec<u8> {
+    pdf(
+        &[
+            d("<< /Type /Catalog /Pages 2 0 R >>"),
+            d("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            d("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> /XObject << /Fm0 6 0 R >> >> /Contents 4 0 R >>"),
+            s("", page),
+            d(HELV),
+            s(&format!("/Type /XObject /Subtype /Form /BBox [{bbox}] {FONT_RES}"), form),
+        ],
+        "",
+    )
+}
+
+/// Ya silme/kayıt reddedilir ya da `Veli` çıktıda hiçbir yerde yoktur (sayfa metni, açılmış akışlar, `codes` doluysa glif kodları).
+fn refused_or_gone(tag: &str, bytes: &[u8], codes: &[u8]) {
+    let dir = Dir::new(tag);
+    let input = dir.write("in.pdf", bytes);
+    let mut ws = open(&input, None);
+    let before = flat(&ws.page_text(0).unwrap());
+    // Harfler sayfa dışına dağılmışsa (büyük `Tc`) yalnız görünen `V` işaretlenir.
+    let word = if before.iter().map(|c| c.c).collect::<String>().contains("Veli") { "Veli" } else { "V" };
+    ws.apply_draft(DraftOp::Add(vec![(0, word_rect(&before, word), Fill::White)])).unwrap();
+    let refused = |e: CoreError| assert!(matches!(e, CoreError::RedactFailed(_) | CoreError::RedactUnsupportedContent(_) | CoreError::RedactVerifyFailed), "{tag}: {e:?}");
+    if let Err(e) = ws.erase() {
+        return refused(e);
+    }
+    let out = dir.path("out.pdf");
+    if let Err(e) = save_as(&mut ws, &out, false) {
+        assert!(!out.exists());
+        return refused(e);
+    }
+    assert_eq!(leaks(&out, None, "Veli", None), Vec::<String>::new(), "{tag}");
+    let doc = open_pdf(&out, None);
+    assert!(!contains_anywhere(&doc, "Veli"), "{tag}");
+    if !codes.is_empty() {
+        let hex = hex_of(codes);
+        for x in 1..doc.xref_len().unwrap() as i32 {
+            let Ok(obj) = doc.new_indirect(x, 0) else { continue };
+            if obj.is_stream().unwrap_or(false) {
+                let data = obj.read_stream().unwrap_or_default();
+                let text = String::from_utf8_lossy(&data).to_uppercase();
+                assert!(!has(&data, codes) && !text.contains(&hex), "{tag}: glyph codes in stream {x}");
+            }
+        }
+    }
+}
+
+#[test]
+fn second_stray_q_is_removed_or_refused() {
+    refused_or_gone("stray-q", &ctl(b"Q 1 0 0 1 0 500 cm Q BT /F1 20 Tf 72 200 Td (Veli) Tj ET", "", None), b"");
+}
+
+#[test]
+fn restore_inside_text_object_after_empty_clip_is_removed_or_refused() {
+    refused_or_gone("q-in-bt", &ctl(b"/F1 20 Tf BT 72 700 Td (Ali) Tj q 0 0 1 1 re W n 5 5 1 1 re W n 0 -40 Td Q (Veli) Tj ET", "", None), b"");
+}
+
+#[test]
+fn text_object_opened_in_empty_clip_is_removed_or_refused() {
+    refused_or_gone("bt-lost", &ctl(b"/F1 20 Tf q 0 0 1 1 re W n 5 5 1 1 re W n BT 72 700 Td Q (Veli) Tj ET", "", None), b"");
+}
+
+/// Aynısı Identity-H ile: glif kodları da denetlenir.
+#[test]
+fn text_object_opened_in_empty_clip_with_identity_h_is_removed_or_refused() {
+    let cmap = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /T def /CMapType 2 def \
+1 begincodespacerange <0000> <FFFF> endcodespacerange \
+4 beginbfchar <0001> <0056> <0002> <0065> <0003> <006C> <0004> <0069> endbfchar \
+endcmap CMapName currentdict /CMap defineresource pop end end";
+    let bytes = pdf(
+        &[
+            d("<< /Type /Catalog /Pages 2 0 R >>"),
+            d("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            d(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] {FONT_RES} /Contents 4 0 R >>")),
+            s("", b"/F1 20 Tf q 0 0 1 1 re W n 5 5 1 1 re W n BT 72 700 Td Q <0001000200030004> Tj ET"),
+            d("<< /Type /Font /Subtype /Type0 /BaseFont /Helvetica /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 7 0 R >>"),
+            d("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Helvetica /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 600 /FontDescriptor 8 0 R >>"),
+            s("", cmap),
+            // Tanımlayıcı olmadan MuPDF yazı tipini yüklemez ve kodlar Unicode'a çevrilmez.
+            d("<< /Type /FontDescriptor /FontName /Helvetica /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>"),
+        ],
+        "",
+    );
+    refused_or_gone("bt-lost-cid", &bytes, &[0, 1, 0, 2, 0, 3, 0, 4]);
+}
+
+/// Form, çağıranın satır aralığını (`TL`) devralır.
+#[test]
+fn form_using_callers_leading_is_removed_or_refused() {
+    refused_or_gone("form-tl", &with_form(b"100 TL /Fm0 Do", "0 650 595 720", b"BT /F1 20 Tf 72 780 Td T* (Veli) Tj ET"), b"");
+}
+
+/// Form, çağıranın harf aralığını (`Tc`) devralır.
+#[test]
+fn form_using_callers_char_spacing_is_removed_or_refused() {
+    refused_or_gone("form-tc", &with_form(b"BT 300 Tc ET /Fm0 Do", "0 0 595 842", b"BT /F1 20 Tf 72 700 Td (AVeli) Tj ET"), b"");
+}
+
+/// Sayfa kendi `TD` satır aralığını yazdıktan sonra Form'da sıfır kaydırma `T*` olmamalı.
+#[test]
+fn erase_beside_form_with_zero_move_keeps_rest() {
+    let bytes = with_form(
+        b"BT /F1 20 Tf 72 700 Td (Ali) Tj 0 -40 Td (Veli) Tj ET 1 0 0 1 300 300 cm /Fm0 Do",
+        "-10 -10 200 50",
+        b"BT /F1 20 Tf (Can) Tj 0 0 Td (Can) Tj ET",
+    );
+    erase_word_keeps_rest("form-zero-td", &bytes, "Veli");
+}
+
+/// Metin nesnesi içinde `Do` desteklenmez: reddedilir.
+#[test]
+fn form_drawn_inside_text_object_is_refused() {
+    for y in ["300", "5000"] {
+        let dir = Dir::new(&format!("do-in-bt-{y}"));
+        let page = format!("BT /F1 20 Tf 72 {y} Td /Fm0 Do (Veli) Tj ET");
+        let input = dir.write("in.pdf", &with_form(page.as_bytes(), "0 0 595 842", b"BT 72 700 Td ET"));
+        let mut ws = open(&input, None);
+        let before = flat(&ws.page_text(0).unwrap());
+        ws.apply_draft(DraftOp::Add(vec![(0, word_rect(&before, "Veli"), Fill::White)])).unwrap();
+        // Ret süzgecin sayacından gelir.
+        assert_eq!(ws.erase().unwrap_err(), CoreError::RedactUnsupportedContent(0), "{y}: {before:?}");
+    }
+}
+
+/// Aynısı, harflerin Unicode'u boşluk (ToUnicode U+0020): görünen glif de harf sayılır.
+#[test]
+fn form_drawn_inside_text_object_with_space_unicode_is_refused() {
+    let cmap = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /T def /CMapType 2 def \
+1 begincodespacerange <00> <FF> endcodespacerange \
+4 beginbfchar <56> <0020> <65> <0020> <6C> <0020> <69> <0020> endbfchar \
+endcmap CMapName currentdict /CMap defineresource pop end end";
+    let bytes = pdf(
+        &[
+            d("<< /Type /Catalog /Pages 2 0 R >>"),
+            d("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            d("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> /XObject << /Fm0 6 0 R >> >> /Contents 4 0 R >>"),
+            s("", b"BT /F1 20 Tf 72 300 Td /Fm0 Do (Veli) Tj ET"),
+            d("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 7 0 R >>"),
+            s(&format!("/Type /XObject /Subtype /Form /BBox [0 0 595 842] {FONT_RES}"), b"BT 72 700 Td ET"),
+            s("", cmap),
+        ],
+        "",
+    );
+    let dir = Dir::new("do-in-bt-space");
+    let input = dir.write("in.pdf", &bytes);
+    let mut ws = open(&input, None);
+    let before = flat(&ws.page_text(0).unwrap());
+    let shown: Vec<_> = before.iter().collect();
+    let (first, last) = (shown.first().unwrap().quad, shown.last().unwrap().quad);
+    let area = r(first.ul.x + 1., first.ul.y + 5., last.ur.x - first.ul.x - 2., first.ll.y - first.ul.y - 10.);
+    ws.apply_draft(DraftOp::Add(vec![(0, area, Fill::White)])).unwrap();
+    assert!(matches!(ws.erase(), Err(CoreError::RedactFailed(0) | CoreError::RedactUnsupportedContent(0))), "{before:?}");
+}
+
+/// Akış `ET`siz, açık `q` ile biterse okuyucunun sonda ürettiği `Q` aykırılık sayılmaz.
+#[test]
+fn unclosed_stream_end_is_not_an_anomaly() {
+    erase_veli_keeps_rest("open-q-end", b"q BT /F1 20 Tf 72 700 Td (Ali Veli Can) Tj");
+}
+
+#[test]
+fn erase_word_before_tj_with_word_spacing_keeps_rest() {
+    erase_veli_keeps_rest("tw-tj", b"BT /F1 20 Tf 7 Tw 72 700 Td (Ali Veli Can) Tj ET");
+}
+
+/// Olağan Form'lu belgede sil, kaydet, yeniden aç, yine sil.
+#[test]
+fn erase_again_after_reopen_on_a_form_document() {
+    let dir = Dir::new("erase-twice-form");
+    let mut input = fixture("redact_xobject.pdf");
+    for (word, name) in [("Ortak", "one.pdf"), ("Metin", "two.pdf")] {
+        let mut ws = open(&input, None);
+        let before = flat(&ws.page_text(0).unwrap());
+        ws.apply_draft(DraftOp::Add(vec![(0, word_rect(&before, word), Fill::White)])).unwrap();
+        ws.erase().unwrap();
+        let out = dir.path(name);
+        assert!(save_as(&mut ws, &out, false).unwrap().redaction_verified);
+        assert!(!flat(&open(&out, None).page_text(0).unwrap()).iter().map(|c| c.c).collect::<String>().contains(word));
+        input = out;
+    }
+}
+
+/// Kendini çizen Form: silme reddedilir; çökme ve sonsuz döngü olmaz.
+#[test]
+fn self_referencing_form_does_not_crash() {
+    let bytes = pdf(
+        &[
+            d("<< /Type /Catalog /Pages 2 0 R >>"),
+            d("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            d("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> /XObject << /Fm0 6 0 R >> >> /Contents 4 0 R >>"),
+            s("", b"BT /F1 20 Tf 72 700 Td (Ali Veli) Tj ET /Fm0 Do"),
+            d(HELV),
+            s("/Type /XObject /Subtype /Form /BBox [0 0 595 842] /Resources << /XObject << /Fm0 6 0 R >> >>", b"/Fm0 Do"),
+        ],
+        "",
+    );
+    let dir = Dir::new("self-form");
+    let input = dir.write("in.pdf", &bytes);
+    let mut ws = open(&input, None);
+    let before = flat(&ws.page_text(0).unwrap());
+    ws.apply_draft(DraftOp::Add(vec![(0, word_rect(&before, "Veli"), Fill::White)])).unwrap();
+    assert_eq!(ws.erase().unwrap_err(), CoreError::RedactFailed(0));
+}
+
+/// Olağan belgelerde süzgeç hiçbir aykırılık saymaz (yoksa her silme reddedilirdi).
+#[test]
+fn ordinary_documents_count_no_redaction_anomaly() {
+    for name in ["report.pdf", "book_12.pdf", "mixed.pdf", "rotated.pdf", "forms.pdf", "annots.pdf", "redact_personal.pdf",
+        "redact_xobject.pdf", "redact_scan_ocr.pdf", "redact_textonly_art.pdf", "edit_shared_xobject.pdf"]
+    {
+        let doc = open_pdf(&fixture(name), None);
+        doc.take_redact_anomalies().unwrap();
+        for i in 0..doc.page_count().unwrap() {
+            let mut page = doc.load_pdf_page(i).unwrap();
+            let annot = page.add_redact_annotation(mupdf::Rect::new(0., 0., 1., 1.)).unwrap();
+            annot.apply_redaction_with_options(mupdf::pdf::PdfRedactOptions::default()).unwrap();
+            assert_eq!(doc.take_redact_anomalies().unwrap(), 0, "{name} page {i}");
+        }
+    }
 }

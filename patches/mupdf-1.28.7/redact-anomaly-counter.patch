@@ -1,0 +1,171 @@
+diff --git a/mupdf/source/pdf/pdf-op-filter.c b/mupdf/source/pdf/pdf-op-filter.c
+index bf95c43..e6656a4 100644
+--- a/mupdf/source/pdf/pdf-op-filter.c
++++ b/mupdf/source/pdf/pdf-op-filter.c
+@@ -130,6 +130,12 @@ typedef struct
+ 	fz_matrix seg_end_tm;
+ 	int BT_pending;
+ 	int in_BT;
++	/* q operators of this content stream that are still open. */
++	int q_depth;
++	/* Unmatched Q operators that are still supported. */
++	int free_stray_q;
++	/* Set by EOD: the Q operators after it only close what the stream left open. */
++	int end_of_data;
+ 	tag_record *current_tags;
+ 	tag_record *pending_tags;
+ 	pdf_resource_stack *new_rstack;
+@@ -261,6 +267,34 @@ static YA_TLS int *touched_items;
+ static YA_TLS int touched_len;
+ static YA_TLS int touched_cap;
+ 
++/* Counts content outside the cases this filter supports; a redaction that meets any is refused.
++ * Thread local like the touched spans; `pdf_redact_anomalies_take` reads and clears it. */
++static YA_TLS int anomalies;
++
++int
++pdf_redact_anomalies_take(fz_context *ctx)
++{
++	int n = anomalies;
++	anomalies = 0;
++	return n;
++}
++
++/* q, Q and form Do are supported outside text objects only. */
++static void
++note_gsave_in_text(pdf_sanitize_processor *p)
++{
++	if ((p->BT_pending || p->in_BT) && !p->end_of_data)
++		anomalies++;
++}
++
++/* Text showing is supported inside a text object only. */
++static void
++note_text_show(pdf_sanitize_processor *p)
++{
++	if (!p->BT_pending && !p->in_BT)
++		anomalies++;
++}
++
+ /* Caller's graphics state while its form is being instanced; consumed by the form's filter factory. */
+ static YA_TLS const struct filter_gstate *inherited_gstate;
+ 
+@@ -1426,6 +1460,8 @@ pdf_filter_q(fz_context *ctx, pdf_processor *proc)
+ {
+ 	pdf_sanitize_processor *p = (pdf_sanitize_processor*)proc;
+ 
++	note_gsave_in_text(p);
++	p->q_depth++;
+ 	filter_push(ctx, p);
+ }
+ 
+@@ -2063,6 +2099,14 @@ pdf_filter_Q(fz_context *ctx, pdf_processor *proc)
+ {
+ 	pdf_sanitize_processor *p = (pdf_sanitize_processor*)proc;
+ 
++	note_gsave_in_text(p);
++	if (p->q_depth > 0)
++		p->q_depth--;
++	else if (p->free_stray_q)
++		p->free_stray_q = 0;
++	else
++		anomalies++;
++
+ 	filter_flush(ctx, p, FLUSH_OP | FLUSH_TEXT);
+ 	if (p->in_BT)
+ 		pdf_filter_ET(ctx, proc);
+@@ -2222,6 +2266,7 @@ pdf_filter_TJ(fz_context *ctx, pdf_processor *proc, pdf_obj *array)
+ 	if (fz_is_empty_rect(p->gstate->clip_rect))
+ 		return;
+ 
++	note_text_show(p);
+ 	filter_show_text(ctx, p, array);
+ }
+ 
+@@ -2233,6 +2278,7 @@ pdf_filter_Tj(fz_context *ctx, pdf_processor *proc, char *str, size_t len)
+ 	if (fz_is_empty_rect(p->gstate->clip_rect))
+ 		return;
+ 
++	note_text_show(p);
+ 	filter_show_string(ctx, p, (unsigned char *)str, len);
+ }
+ 
+@@ -2245,6 +2291,7 @@ pdf_filter_squote(fz_context *ctx, pdf_processor *proc, char *str, size_t len)
+ 	if (fz_is_empty_rect(p->gstate->clip_rect))
+ 		return;
+ 
++	note_text_show(p);
+ 	/* yadatas: keep the leading from TD, which sets only gstate->leading. */
+ 	pdf_tos_newline(&p->tos, p->gstate->leading); /* yadatas: ' */
+ 	filter_show_string(ctx, p, (unsigned char *)str, len);
+@@ -2260,6 +2307,7 @@ pdf_filter_dquote(fz_context *ctx, pdf_processor *proc, float aw, float ac, char
+ 	if (fz_is_empty_rect(p->gstate->clip_rect))
+ 		return;
+ 
++	note_text_show(p);
+ 	p->gstate->pending.text.word_space = aw;
+ 	p->gstate->pending.text.char_space = ac;
+ 	/* yadatas: keep the leading from TD, as in pdf_filter_squote. */
+@@ -2711,6 +2759,8 @@ pdf_filter_Do_form(fz_context *ctx, pdf_processor *proc, const char *name, pdf_o
+ 	if (fz_is_empty_rect(p->gstate->clip_rect))
+ 		return;
+ 
++	/* A form Do is supported outside text objects only. */
++	note_gsave_in_text(p);
+ 	filter_flush(ctx, p, FLUSH_ALL);
+ 
+ 	/* A form inherits the text state at Do, so send it first. */
+@@ -2732,6 +2782,7 @@ pdf_filter_Do_form(fz_context *ctx, pdf_processor *proc, const char *name, pdf_o
+ 		create_resource_name(ctx, p, PDF_NAME(XObject), "Fm", buf, sizeof buf);
+ 		transform = fz_concat(p->gstate->sent.ctm, p->transform);
+ 		/* Each use of a form gets its own copy, so the caller's text state can be used to filter it. */
++		/* Relies on recurse = 0: the instance's own Do operators do not filter nested forms inside this call. */
+ 		inherited_gstate = p->gstate;
+ 		fz_try(ctx)
+ 			new_xobj = pdf_filter_xobject_instance(ctx, xobj, p->new_rstack->resources, transform, p->global_options, NULL);
+@@ -2916,6 +2967,15 @@ pdf_filter_EX(fz_context *ctx, pdf_processor *proc)
+ 		p->super.chain->op_EX(ctx, p->super.chain);
+ }
+ 
++static void
++pdf_filter_EOD(fz_context *ctx, pdf_processor *proc)
++{
++	pdf_sanitize_processor *p = (pdf_sanitize_processor*)proc;
++	p->end_of_data = 1;
++	if (p->super.chain->op_EOD)
++		p->super.chain->op_EOD(ctx, p->super.chain);
++}
++
+ static void
+ pdf_filter_END(fz_context *ctx, pdf_processor *proc)
+ {
+@@ -3145,8 +3205,11 @@ pdf_new_sanitize_filter(
+ 	proc->super.op_gs_UseBlackPtComp = pdf_filter_gs_UseBlackPtComp;
+ 
+ 	proc->super.op_END = pdf_filter_END;
++	proc->super.op_EOD = pdf_filter_EOD;
+ 
+ 	proc->doc = pdf_keep_document(ctx, doc);
++	/* One unmatched Q is supported on a page, none in a form. */
++	proc->free_stray_q = !inherited_gstate;
+ 	proc->structparents = structparents;
+ 	if (structparents != -1)
+ 		proc->structarray = pdf_keep_obj(ctx, pdf_lookup_number(ctx, pdf_dict_getp(ctx, pdf_trailer(ctx, doc), "Root/StructTreeRoot/ParentTree"), structparents));
+diff --git a/wrapper/pdf_document.c b/wrapper/pdf_document.c
+index 99fa122..b1bd63f 100644
+--- a/wrapper/pdf_document.c
++++ b/wrapper/pdf_document.c
+@@ -606,6 +606,13 @@ fz_buffer *mupdf_pdf_redact_touched_take(fz_context *ctx, mupdf_error_t **errptr
+     TRY_CATCH(fz_buffer*, NULL, pdf_redact_touched_take(ctx));
+ }
+ 
++int pdf_redact_anomalies_take(fz_context *ctx);
++
++int mupdf_pdf_redact_anomalies_take(fz_context *ctx, mupdf_error_t **errptr)
++{
++    TRY_CATCH(int, 0, pdf_redact_anomalies_take(ctx));
++}
++
+ int pdf_page_touched_keys(fz_context *ctx, pdf_document *doc, int page, const int *items, int n);
+ 
+ int mupdf_pdf_page_touched_keys(fz_context *ctx, pdf_document *doc, int page, const int *items, int n, mupdf_error_t **errptr)

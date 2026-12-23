@@ -1,5 +1,5 @@
 diff --git a/mupdf/source/fitz/output-docx.c b/mupdf/source/fitz/output-docx.c
-index ac0d3ca..cdf3989 100644
+index 6044ef8..c172521 100644
 --- a/mupdf/source/fitz/output-docx.c
 +++ b/mupdf/source/fitz/output-docx.c
 @@ -239,44 +239,97 @@ static fz_buffer *image_as_png_with_mask(fz_context *ctx, fz_image *img)

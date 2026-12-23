@@ -1,4 +1,5 @@
 diff --git a/build.rs b/build.rs
+index 698bc39..2f7f333 100644
 --- a/build.rs
 +++ b/build.rs
 @@ -37,6 +37,8 @@ fn run() -> Result<()> {
@@ -11,9 +12,10 @@ diff --git a/build.rs b/build.rs
      println!("cargo:rerun-if-changed=mupdf/source/fitz/load-jpeg.c");
      println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-image-rewriter.c");
 diff --git a/mupdf/source/html/html-layout.c b/mupdf/source/html/html-layout.c
+index 9316b98..9e6fa9b 100644
 --- a/mupdf/source/html/html-layout.c
 +++ b/mupdf/source/html/html-layout.c
-@@ -209,6 +209,13 @@ static const hb_feature_t small_caps_feature[1] = {
+@@ -198,6 +198,13 @@ static const hb_feature_t small_caps_feature[1] = {
  	{ HB_TAG('s','m','c','p'), 1, 0, (unsigned int)-1 }
  };
  
@@ -27,7 +29,7 @@ diff --git a/mupdf/source/html/html-layout.c b/mupdf/source/html/html-layout.c
  static int walk_string(string_walker *walker)
  {
  	fz_context *ctx = walker->ctx;
-@@ -287,7 +294,7 @@ static int walk_string(string_walker *walker)
+@@ -276,7 +283,7 @@ static int walk_string(string_walker *walker)
  			if (walker->small_caps)
  				hb_shape(hb->shaper_handle, walker->hb_buf, small_caps_feature, nelem(small_caps_feature));
  			else
@@ -37,6 +39,7 @@ diff --git a/mupdf/source/html/html-layout.c b/mupdf/source/html/html-layout.c
  		}
  
 diff --git a/mupdf/source/pdf/pdf-font-add.c b/mupdf/source/pdf/pdf-font-add.c
+index a6d7d2a..a9d44d7 100644
 --- a/mupdf/source/pdf/pdf-font-add.c
 +++ b/mupdf/source/pdf/pdf-font-add.c
 @@ -446,7 +446,9 @@ pdf_add_to_unicode(fz_context *ctx, pdf_document *doc, pdf_obj *fobj, fz_font *f

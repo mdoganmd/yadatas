@@ -19,6 +19,15 @@ pub struct RectPt {
 pub struct TextChar {
     pub c: char,
     pub quad: QuadPt,
+    /// MuPDF'in harf aralığından uydurduğu karakter (dosyada glif yok).
+    pub synthetic: bool,
+}
+
+impl TextChar {
+    /// Uydurma boşluk. Unicode'u boşluk olan gerçek bir glif görünebilir; denetimlerde harf sayılır.
+    pub(crate) fn is_gap(&self) -> bool {
+        self.synthetic && self.c.is_whitespace()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,7 +85,8 @@ fn text_lines(text: &mupdf::TextPage, point: impl Fn(mupdf::Point) -> PointPt) -
             let chars: Vec<_> = line.chars().filter_map(|ch| {
                 let c = ch.char()?;
                 let q = ch.quad();
-                Some(TextChar { c, quad: QuadPt { ul: point(q.ul), ur: point(q.ur), ll: point(q.ll), lr: point(q.lr) } })
+                let synthetic = ch.flags().contains(mupdf::text_page::TextCharFlags::SYNTHETIC);
+                Some(TextChar { c, synthetic, quad: QuadPt { ul: point(q.ul), ur: point(q.ur), ll: point(q.ll), lr: point(q.lr) } })
             }).collect();
             if !chars.is_empty() {
                 lines.push(TextLine { chars });

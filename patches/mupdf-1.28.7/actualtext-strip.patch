@@ -1,5 +1,5 @@
 diff --git a/build.rs b/build.rs
-index 5da1d48..f830b67 100644
+index e9a1cf4..c04209e 100644
 --- a/build.rs
 +++ b/build.rs
 @@ -26,6 +26,9 @@ fn main() {
@@ -13,7 +13,7 @@ index 5da1d48..f830b67 100644
      println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-store.c");
      println!("cargo:rerun-if-changed=wrapper/pdf_document.c");
 diff --git a/mupdf/include/mupdf/pdf/interpret.h b/mupdf/include/mupdf/pdf/interpret.h
-index b834b8e..c53e56d 100644
+index d643a45..f339395 100644
 --- a/mupdf/include/mupdf/pdf/interpret.h
 +++ b/mupdf/include/mupdf/pdf/interpret.h
 @@ -383,6 +383,7 @@ typedef struct
@@ -25,10 +25,10 @@ index b834b8e..c53e56d 100644
  pdf_sanitize_filter_options;
  
 diff --git a/mupdf/source/pdf/pdf-op-filter.c b/mupdf/source/pdf/pdf-op-filter.c
-index f485c49..0d05059 100644
+index 4e6f818..f67cdda 100644
 --- a/mupdf/source/pdf/pdf-op-filter.c
 +++ b/mupdf/source/pdf/pdf-op-filter.c
-@@ -89,13 +89,6 @@ typedef struct filter_gstate
+@@ -97,13 +97,6 @@ typedef struct filter_gstate
  	float CA;
  } filter_gstate;
  
@@ -42,7 +42,7 @@ index f485c49..0d05059 100644
  typedef struct tag_record
  {
  	int bdc;
-@@ -103,10 +96,12 @@ typedef struct tag_record
+@@ -111,10 +104,12 @@ typedef struct tag_record
  	pdf_obj *raw;
  	pdf_obj *cooked;
  
@@ -58,7 +58,7 @@ index f485c49..0d05059 100644
  
  	struct tag_record *prev;
  } tag_record;
-@@ -225,6 +220,152 @@ filter_pop(fz_context *ctx, pdf_sanitize_processor *p)
+@@ -250,6 +245,152 @@ filter_pop(fz_context *ctx, pdf_sanitize_processor *p)
  	return 0;
  }
  
@@ -211,7 +211,7 @@ index f485c49..0d05059 100644
  static void flush_tags(fz_context *ctx, pdf_sanitize_processor *p, tag_record **tags)
  {
  	tag_record *tag = *tags;
-@@ -236,7 +377,10 @@ static void flush_tags(fz_context *ctx, pdf_sanitize_processor *p, tag_record **
+@@ -261,7 +402,10 @@ static void flush_tags(fz_context *ctx, pdf_sanitize_processor *p, tag_record **
  	if (tag->bdc)
  	{
  		if (p->super.chain->op_BDC)
@@ -222,7 +222,7 @@ index f485c49..0d05059 100644
  	}
  	else if (p->super.chain->op_BMC)
  		p->super.chain->op_BMC(ctx, p->super.chain, tag->tag);
-@@ -603,7 +747,7 @@ done_SC:
+@@ -713,7 +857,7 @@ sorted:{}
  }
  
  static int
@@ -231,7 +231,7 @@ index f485c49..0d05059 100644
  {
  	filter_gstate *gstate = p->gstate;
  	pdf_font_desc *fontdesc = gstate->pending.text.font;
-@@ -628,7 +772,6 @@ filter_show_char(fz_context *ctx, pdf_sanitize_processor *p, int cid, int *unico
+@@ -738,7 +882,6 @@ filter_show_char(fz_context *ctx, pdf_sanitize_processor *p, int cid, int *unico
  		ucsbuf[0] = FZ_REPLACEMENT_CHARACTER;
  		ucslen = 1;
  	}
@@ -239,7 +239,7 @@ index f485c49..0d05059 100644
  
  	if (p->options->text_filter || p->options->culler)
  	{
-@@ -682,137 +825,31 @@ filter_show_space(fz_context *ctx, pdf_sanitize_processor *p, float tadj)
+@@ -792,137 +935,31 @@ filter_show_space(fz_context *ctx, pdf_sanitize_processor *p, float tadj)
  }
  
  static void
@@ -258,7 +258,8 @@ index f485c49..0d05059 100644
 -		size_t len;
 -		int n = fz_chartorune(&rune, s);
 -		if (rune == uni)
--		{
++		if (tr->mcid_obj)
+ 		{
 -			/* Match. Skip over that one. */
 -		}
 -		else if (uni == 32)
@@ -280,13 +281,6 @@ index f485c49..0d05059 100644
 -			/* Mismatch. No point in tracking through any more. */
 -			str->pos = -1;
 -			break;
--		}
--		if (remove)
-+		if (tr->mcid_obj)
- 		{
--			len = strlen(s+n);
--			memmove(s, s+n, len+1);
--			str->edited = 1;
 +			strip_accessibility_text(ctx, tr->mcid_obj);
 +			structure_accessibility(ctx, structure_parent(ctx, tr->mcid_obj), 1);
 +			if (!tr->struct_noted)
@@ -295,9 +289,15 @@ index f485c49..0d05059 100644
 +				note_touched(ctx, 1, p->structparents, tr->mcid_num);
 +			}
  		}
--		else
+-		if (remove)
 +		if (tr->own_properties)
  		{
+-			len = strlen(s+n);
+-			memmove(s, s+n, len+1);
+-			str->edited = 1;
+-		}
+-		else
+-		{
 -			str->pos += n;
 +			strip_accessibility_text(ctx, tr->cooked);
 +			if (!tr->span_touched)
@@ -391,15 +391,16 @@ index f485c49..0d05059 100644
 -	if (tag->alt.edited)
 -		pdf_dict_put_text_string(ctx, tag->mcid_obj, PDF_NAME(Alt), tag->alt.utf8 ? tag->alt.utf8 : "");
 -	if (tag->actualtext.edited)
--		pdf_dict_put_text_string(ctx, tag->mcid_obj, PDF_NAME(Alt), tag->actualtext.utf8 ? tag->actualtext.utf8 : "");
+-		pdf_dict_put_text_string(ctx, tag->mcid_obj, PDF_NAME(ActualText), tag->actualtext.utf8 ? tag->actualtext.utf8 : "");
  }
  
  /* Process a string (from buf, of length len), from position *pos onwards.
-@@ -837,19 +874,17 @@ filter_string_to_segment(fz_context *ctx, pdf_sanitize_processor *p, unsigned ch
+@@ -945,20 +982,17 @@ filter_string_to_segment(fz_context *ctx, pdf_sanitize_processor *p, unsigned ch
  
  	while (buf < end)
  	{
 -		int uni;
+-
  		*inc = pdf_decode_cmap(fontdesc->encoding, buf, end, &cpt);
  		buf += *inc;
  
@@ -416,7 +417,7 @@ index f485c49..0d05059 100644
  
  		/* FIXME: Should check for marking/non-marking! For
  		 * now assume space is the only non-marking. */
-@@ -864,11 +899,11 @@ filter_string_to_segment(fz_context *ctx, pdf_sanitize_processor *p, unsigned ch
+@@ -973,11 +1007,13 @@ filter_string_to_segment(fz_context *ctx, pdf_sanitize_processor *p, unsigned ch
  		if (cpt == 32 && *inc == 1)
  			filter_show_space(ctx, p, gstate->pending.text.word_space);
  
@@ -424,14 +425,16 @@ index f485c49..0d05059 100644
 -		 * or not), we consider any MCIDs that are in effect. */
 -		mcid_char(ctx, p, uni, remove);
  		if (remove)
- 		{
++		{
 +			p->options->removed_characters++;
 +			strip_tag_list(ctx, p, p->pending_tags);
 +			strip_tag_list(ctx, p, p->current_tags);
- 			*removed_space = (cpt == 32 && *inc == 1);
  			return;
- 		}
-@@ -2584,11 +2619,25 @@ pdf_filter_Do_form(fz_context *ctx, pdf_processor *proc, const char *name, pdf_o
++		}
+ 		*pos += *inc;
+ 		*inc = 0;
+ 	}
+@@ -2647,11 +2683,25 @@ pdf_filter_Do_form(fz_context *ctx, pdf_processor *proc, const char *name, pdf_o
  		/* Copy an instance of the form with a new unique name. */
  		pdf_obj *new_xobj;
  		char buf[40];
@@ -457,7 +460,7 @@ index f485c49..0d05059 100644
  			add_resource(ctx, p, PDF_NAME(XObject), buf, new_xobj);
  			if (p->super.chain->op_Do_form)
  				p->super.chain->op_Do_form(ctx, p->super.chain, buf, new_xobj);
-@@ -2663,14 +2712,14 @@ pdf_filter_BDC(fz_context *ctx, pdf_processor *proc, const char *tag, pdf_obj *r
+@@ -2726,14 +2776,14 @@ pdf_filter_BDC(fz_context *ctx, pdf_processor *proc, const char *tag, pdf_obj *r
  	pdf_sanitize_processor *p = (pdf_sanitize_processor*)proc;
  	tag_record *bdc = fz_malloc_struct(ctx, tag_record);
  	pdf_obj *mcid;
@@ -474,7 +477,7 @@ index f485c49..0d05059 100644
  	}
  	fz_catch(ctx)
  	{
-@@ -2688,13 +2737,9 @@ pdf_filter_BDC(fz_context *ctx, pdf_processor *proc, const char *tag, pdf_obj *r
+@@ -2751,13 +2801,9 @@ pdf_filter_BDC(fz_context *ctx, pdf_processor *proc, const char *tag, pdf_obj *r
  	if (!pdf_is_number(ctx, mcid))
  		return;
  	bdc->mcid_num = pdf_to_int(ctx, mcid);
@@ -491,7 +494,7 @@ index f485c49..0d05059 100644
  }
  
  /* Bin the topmost (most recent) tag from a tag list. */
-@@ -2712,8 +2757,6 @@ pop_tag(fz_context *ctx, pdf_sanitize_processor *p, tag_record **tags)
+@@ -2775,8 +2821,6 @@ pop_tag(fz_context *ctx, pdf_sanitize_processor *p, tag_record **tags)
  		pdf_drop_obj(ctx, tag->raw);
  		pdf_drop_obj(ctx, tag->cooked);
  	}
@@ -500,7 +503,7 @@ index f485c49..0d05059 100644
  	pdf_drop_obj(ctx, tag->mcid_obj);
  	fz_free(ctx, tag);
  }
-@@ -2729,8 +2772,6 @@ pdf_filter_EMC(fz_context *ctx, pdf_processor *proc)
+@@ -2792,8 +2836,6 @@ pdf_filter_EMC(fz_context *ctx, pdf_processor *proc)
  		pop_tag(ctx, p, &p->pending_tags);
  	else if (p->current_tags)
  	{
@@ -509,7 +512,7 @@ index f485c49..0d05059 100644
  		pop_tag(ctx, p, &p->current_tags);
  		if (p->super.chain->op_EMC)
  			p->super.chain->op_EMC(ctx, p->super.chain);
-@@ -3034,3 +3075,165 @@ pdf_new_sanitize_filter(
+@@ -3091,3 +3133,165 @@ pdf_new_sanitize_filter(
  
  	return (pdf_processor*)proc;
  }
@@ -676,12 +679,12 @@ index f485c49..0d05059 100644
 +	return violated;
 +}
 diff --git a/mupdf/source/pdf/pdf-op-run.c b/mupdf/source/pdf/pdf-op-run.c
-index d2893b1..fc70e18 100644
+index 6afca8e..a882461 100644
 --- a/mupdf/source/pdf/pdf-op-run.c
 +++ b/mupdf/source/pdf/pdf-op-run.c
-@@ -166,6 +166,112 @@ struct pdf_run_processor
- 	int process_structure;
- };
+@@ -175,6 +175,112 @@ struct pdf_run_processor
+  */
+ enum { NONE, LIVE_CLIP, LIVE_LAYER, DEAD_LAYER, ZOMBIE_LAYER };
  
 +typedef struct
 +{
@@ -792,7 +795,7 @@ index d2893b1..fc70e18 100644
  /* Forward definition */
  static void
  pop_any_pending_mcid_changes(fz_context *ctx, pdf_run_processor *pr);
-@@ -333,7 +439,19 @@ begin_softmask(fz_context *ctx, pdf_run_processor *pr, softmask_save *save, fz_r
+@@ -439,7 +545,19 @@ begin_softmask(fz_context *ctx, pdf_run_processor *pr, softmask_save *save, fz_r
  
  		fz_begin_mask(ctx, pr->dev, mask_bbox, gstate->luminosity, mask_colorspace, gstate->softmask_bc, gstate->fill.color_params);
  		gstate->blendmode = 0;
@@ -813,7 +816,7 @@ index d2893b1..fc70e18 100644
  		gstate = pr->gstate + pr->gtop;
  		gstate->blendmode = saved_blendmode;
  		fz_end_mask_tr(ctx, pr->dev, tr);
-@@ -625,6 +743,14 @@ pdf_show_pattern(fz_context *ctx, pdf_run_processor *pr, pdf_pattern *pat, int p
+@@ -709,6 +827,14 @@ pdf_show_pattern(fz_context *ctx, pdf_run_processor *pr, pdf_pattern *pat, int p
  	fz_rect local_area;
  	int oldbot;
  	int id;
@@ -828,16 +831,16 @@ index d2893b1..fc70e18 100644
  
  	pdf_gsave(ctx, pr);
  	gstate = pr->gstate + pr->gtop;
-@@ -703,7 +829,7 @@ pdf_show_pattern(fz_context *ctx, pdf_run_processor *pr, pdf_pattern *pat, int p
- 	 * best we've found; only use it as a tile if a whole repeat is
+@@ -788,7 +914,7 @@ pdf_show_pattern(fz_context *ctx, pdf_run_processor *pr, pdf_pattern *pat, int p
  	 * required in at least one direction. Note, that this allows for
  	 * 'sections' of 4 tiles to be show, but all non-overlapping. */
--	if (fx1-fx0 > 1 || fy1-fy0 > 1)
-+	if (!probe && (fx1-fx0 > 1 || fy1-fy0 > 1))
+ 	/* If the pattern uses blending, we never use the tile cache. */
+-	if ((fx1-fx0 > 1 || fy1-fy0 > 1) && !pat->uses_blending && !(pr->dev->hints & FZ_NO_TILING))
++	if (!probe && (fx1-fx0 > 1 || fy1-fy0 > 1) && !pat->uses_blending && !(pr->dev->hints & FZ_NO_TILING))
  #else
  	if (0)
  #endif
-@@ -747,9 +873,13 @@ pdf_show_pattern(fz_context *ctx, pdf_run_processor *pr, pdf_pattern *pat, int p
+@@ -832,9 +958,13 @@ pdf_show_pattern(fz_context *ctx, pdf_run_processor *pr, pdf_pattern *pat, int p
  		if (fy1 > fy0 && y1 == y0)
  			y1 = y0 + 1;
  
@@ -853,7 +856,7 @@ index d2893b1..fc70e18 100644
  			{
  				/* Calls to pdf_process_contents may cause the
  				 * gstate array to be realloced to be larger.
-@@ -762,7 +892,18 @@ pdf_show_pattern(fz_context *ctx, pdf_run_processor *pr, pdf_pattern *pat, int p
+@@ -847,7 +977,18 @@ pdf_show_pattern(fz_context *ctx, pdf_run_processor *pr, pdf_pattern *pat, int p
  				pr->gbot = pr->gtop;
  
  				pdf_gsave(ctx, pr);
@@ -873,7 +876,7 @@ index d2893b1..fc70e18 100644
  				pdf_grestore(ctx, pr);
  
  				while (pr->gtop > pr->gbot)
-@@ -1232,12 +1373,28 @@ pdf_show_char(fz_context *ctx, pdf_run_processor *pr, int cid, fz_text_language
+@@ -1347,12 +1488,28 @@ pdf_show_char(fz_context *ctx, pdf_run_processor *pr, int cid, fz_text_language
  	int i;
  	int render_direct;
  	int type3_hitr;
@@ -902,9 +905,9 @@ index d2893b1..fc70e18 100644
  	/* PDF spec: ISO 32000-2 latest version at the time of writing:
  	 * Section 9.3.6:
  	 * Where text is drawn using a Type 3 font:
-@@ -1262,7 +1419,8 @@ pdf_show_char(fz_context *ctx, pdf_run_processor *pr, int cid, fz_text_language
- 	if (fontdesc->font->t3procs && pr->tos.text_mode != 3)
- 		pr->tos.text_mode = 0;
+@@ -1384,7 +1541,8 @@ pdf_show_char(fz_context *ctx, pdf_run_processor *pr, int cid, fz_text_language
+ 			render_direct = 1;
+ 	}
  
 -	if (render_direct && pr->tos.text_mode != 3 /* or 7, by type3_hitr */)
 +	/* Görünmez Type 3 programı yalnız denetim aygıtında çalıştırılır. */
@@ -912,31 +915,31 @@ index d2893b1..fc70e18 100644
  	{
  		/* Render the glyph stream direct here (only happens for
  		 * type3 glyphs that seem to inherit current graphics
-@@ -1281,7 +1439,21 @@ pdf_show_char(fz_context *ctx, pdf_run_processor *pr, int cid, fz_text_language
- 			stroke_gstate = pr->gstate + gstate->stroke.gstate_num;
- 		pdf_drop_font(ctx, gstate->text.font);
- 		gstate->text.font = NULL; /* don't inherit the current font... */
--		fz_render_t3_glyph_direct(ctx, pr->dev, fontdesc->font, gid, composed, gstate, pr->default_cs, fill_gstate, stroke_gstate);
-+		if (probe)
-+		{
-+			if (!probe->hit)
+@@ -1405,7 +1563,21 @@ pdf_show_char(fz_context *ctx, pdf_run_processor *pr, int cid, fz_text_language
+ 				stroke_gstate = pr->gstate + gstate->stroke.gstate_num;
+ 			pdf_drop_font(ctx, gstate->text.font);
+ 			gstate->text.font = NULL; /* don't inherit the current font... */
+-			fz_render_t3_glyph_direct(ctx, pr->dev, fontdesc->font, gid, composed, gstate, pr->default_cs, fill_gstate, stroke_gstate);
++			if (probe)
 +			{
-+				probe->depth++;
-+				fz_try(ctx)
-+					fz_render_t3_glyph_direct(ctx, pr->dev, fontdesc->font, gid, composed, gstate, pr->default_cs, fill_gstate, stroke_gstate);
-+				fz_always(ctx)
-+					probe->depth--;
-+				fz_catch(ctx)
-+					fz_rethrow(ctx);
++				if (!probe->hit)
++				{
++					probe->depth++;
++					fz_try(ctx)
++						fz_render_t3_glyph_direct(ctx, pr->dev, fontdesc->font, gid, composed, gstate, pr->default_cs, fill_gstate, stroke_gstate);
++					fz_always(ctx)
++						probe->depth--;
++					fz_catch(ctx)
++						fz_rethrow(ctx);
++				}
 +			}
-+		}
-+		else
-+			fz_render_t3_glyph_direct(ctx, pr->dev, fontdesc->font, gid, composed, gstate, pr->default_cs, fill_gstate, stroke_gstate);
- 		pr->dev->flags = old_flags;
- 		pdf_grestore(ctx, pr);
- 		/* Render text invisibly so that it can still be extracted. */
++			else
++				fz_render_t3_glyph_direct(ctx, pr->dev, fontdesc->font, gid, composed, gstate, pr->default_cs, fill_gstate, stroke_gstate);
+ 		}
+ 		fz_always(ctx)
+ 		{
 diff --git a/wrapper/pdf_document.c b/wrapper/pdf_document.c
-index 36c2f8a..79f8c44 100644
+index 6b32929..d04078b 100644
 --- a/wrapper/pdf_document.c
 +++ b/wrapper/pdf_document.c
 @@ -333,3 +333,31 @@ void mupdf_pdf_subset_fonts(fz_context *ctx, pdf_document *pdf, int len, const i

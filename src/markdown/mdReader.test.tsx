@@ -30,9 +30,9 @@ afterEach(() => vi.useRealTimers());
 const HTML = '<h1 id="a">Birinci</h1><p>x <a href="#b">in</a> <a href="https://e.com">web</a> <a href="n.md">rel</a></p><h2 id="b">Ikinci</h2>';
 const HEADS = [{ level: 1, text: "Birinci", id: "a" }, { level: 2, text: "Ikinci", id: "b" }];
 
-async function reader(s: Partial<MdScreen> = { html: HTML, headings: HEADS }, onOpenLink = vi.fn()) {
+async function reader(s: Partial<MdScreen> = { html: HTML, headings: HEADS }, onOpenLink = vi.fn(), preview = false) {
   api.mdRender.mockResolvedValue(screenOf(s));
-  const r = render(<MdReader tab={tab()} onOpenLink={onOpenLink} />);
+  const r = render(<MdReader tab={tab()} onOpenLink={onOpenLink} preview={preview} />);
   await waitFor(() => expect(document.querySelector(".md-card")!.innerHTML).not.toBe(""));
   return { ...r, onOpenLink };
 }
@@ -121,9 +121,55 @@ describe("MdReader images", () => {
 });
 
 describe("previewDelay", () => {
-  it("stays 150 ms for small text and grows in steps to 800 ms", () => {
-    expect([0, 99_999].map(previewDelay)).toEqual([150, 150]);
-    expect([100_000, 250_000, 500_000, 1_000_000, 5_000_000].map(previewDelay)).toEqual([300, 450, 600, 800, 800]);
+  it("is 150 ms below 250,000 characters and 300 ms from there up", () => {
+    expect([0, 249_999].map(previewDelay)).toEqual([150, 150]);
+    expect([250_000, 5_000_000].map(previewDelay)).toEqual([300, 300]);
+  });
+});
+
+describe("MdReader preview patch", () => {
+  const preview = (s: Partial<MdScreen>) => reader(s, vi.fn(), true);
+  const show = async (r: ReturnType<typeof render>, text: string, html: string, marker: string) => {
+    api.mdRender.mockResolvedValue(screenOf({ html }));
+    r.rerender(<MdReader tab={tab({ text })} onOpenLink={vi.fn()} preview />);
+    await waitFor(() => expect(document.querySelector(".md-card")!.textContent).toContain(marker));
+  };
+  const nodes = () => [...document.querySelector(".md-card")!.children];
+
+  it("a changed paragraph keeps the other nodes; new nodes get the fix-ups", async () => {
+    const r = await preview({ html: '<h1 id="a">A</h1>\n<p>eski</p>\n<p><a href="n.md">son</a></p>\n' });
+    const [h, , last] = nodes();
+    await show(r, "2", '<h1 id="a">A</h1>\n<p><a href="m.md">yeni</a> <span class="md-imgnote" data-kind="web">w</span></p>\n<p><a href="n.md">son</a></p>\n', "yeni");
+    expect(nodes()[0]).toBe(h);
+    expect(nodes()[2]).toBe(last);
+    expect(screen.getByText("yeni")).toHaveAttribute("draggable", "false");
+    expect(document.querySelector(".md-imgnote")).toHaveAttribute("data-label", t("md.imageWeb"));
+  });
+  it("a failed image note and a focused heading do not get replaced on the next refresh", async () => {
+    const html = (x: string) => `<h1 id="a">A <a href="#a">git</a></h1>\n<p><img src="blob:kirik" alt="k"></p>\n<p>${x}</p>\n`;
+    const r = await preview({ html: html("bir") });
+    fireEvent.error(document.querySelector("img")!);
+    await userEvent.click(screen.getByText("git"));
+    const [h, img] = nodes();
+    await show(r, "2", html("iki"), "iki");
+    expect(nodes()[0]).toBe(h);
+    expect(nodes()[1]).toBe(img);
+    expect(document.querySelector("img")).toBeNull();
+    expect(document.querySelector(".md-imgnote")).toHaveAttribute("data-kind", "failed");
+  });
+  it("an image on a newly inserted block still gets its error listener", async () => {
+    const r = await preview({ html: "<p>bir</p>\n" });
+    await show(r, "2", '<p>bir</p>\n<p>iki<img src="blob:yeni" alt="k"></p>\n', "iki");
+    fireEvent.error(document.querySelector("img")!);
+    expect(document.querySelector(".md-imgnote")).toHaveAttribute("data-kind", "failed");
+  });
+  it("the first good render after an error replaces the error note", async () => {
+    const r = await preview({ html: "<p>bir</p>\n" });
+    api.mdRender.mockRejectedValue(new Error("x"));
+    r.rerender(<MdReader tab={tab({ text: "2" })} onOpenLink={vi.fn()} preview />);
+    await screen.findByText(t("md.renderFailed"));
+    await show(r, "3", "<p>bir</p>\n", "bir");
+    expect(document.querySelector(".md-card")!.innerHTML).toBe("<p>bir</p>\n");
   });
 });
 
@@ -254,6 +300,21 @@ describe("MdReader search", () => {
     expect(hl.has("md-hit")).toBe(false);
     expect(hl.has("md-hit-cur")).toBe(false);
     expect(onTotal).toHaveBeenLastCalledWith(0);
+  });
+  it("reload replaces the card, rebuilds the ranges and updates the counter", async () => {
+    api.mdRender.mockResolvedValue(screenOf({ html: "<p>ab</p>\n<p>son</p>\n" }));
+    const onTotal = vi.fn();
+    const r = render(<MdReader tab={tab()} onOpenLink={vi.fn()} query="ab" current={0} onTotal={onTotal} />);
+    await waitFor(() => expect(onTotal).toHaveBeenLastCalledWith(1));
+    const kept = document.querySelector(".md-card")!.lastElementChild;
+    api.mdRender.mockResolvedValue(screenOf({ html: "<p>ab ab</p>\n<p>son</p>\n" }));
+    r.rerender(<MdReader tab={tab({ text: "2" })} onOpenLink={vi.fn()} query="ab" current={0} onTotal={onTotal} />);
+    await waitFor(() => expect(onTotal).toHaveBeenLastCalledWith(2));
+    const card = document.querySelector(".md-card")!;
+    expect(card.innerHTML).toBe("<p>ab ab</p>\n<p>son</p>\n");
+    expect(card.lastElementChild).not.toBe(kept); // okuma görünümü toptan değiştirir
+    expect(hl.get("md-hit")!.ranges).toHaveLength(2);
+    for (const range of hl.get("md-hit")!.ranges) expect(card.contains(range.startContainer)).toBe(true);
   });
   it("reader_matches_across_inline_nodes_and_whitespace", async () => {
     api.mdRender.mockResolvedValue(screenOf({ html: "<p><b>Yada</b>taş</p><p>foo\nbar</p><p>x<br>y</p><p>foo</p><p>bar</p><pre>a\n\nb</pre>" }));

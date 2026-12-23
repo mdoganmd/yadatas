@@ -36,7 +36,7 @@ fn tab_runs_and_stops() {
     let c = open("sekmeli.udf").content;
     let ps = paras(&c.body);
     assert!(ps[0].runs.iter().any(|r| r.kind == RunKind::Tab));
-    assert_eq!(ps[0].tab_stops, vec![70.0, 140.0]);
+    assert_eq!(ps[0].tab_stops, vec![(70.0, Align::Left), (140.0, Align::Left)]);
     assert_eq!(ptext(ps[0]).replace('\t', "|").trim_end(), "Davacı|: Ali Veli");
 }
 
@@ -229,8 +229,74 @@ fn bad_numbers_are_clamped() {
     let xml = doc("a\n", "<paragraph TabSet=\"NaN:0,inf:0,1e30:0,70:0\" LeftIndent=\"1e30\" SpaceAbove=\"inf\"><content startOffset=\"0\" length=\"2\" size=\"1e30\"/></paragraph>");
     let c = parse::parse_content(&xml).unwrap();
     let Block::Paragraph(p) = &c.body[0] else { panic!() };
-    assert_eq!(p.tab_stops, vec![70.0]);
+    assert_eq!(p.tab_stops, vec![(70.0, Align::Left)]);
     assert_eq!(p.left_indent, 5000.0);
     assert_eq!(p.space_above, 0.0);
     assert_eq!(p.runs[0].size, Some(1000.0));
+}
+
+#[test]
+fn tab_alignments_and_malformed_tabset() {
+    let xml = doc("a", "<paragraph TabSet=\"200:5:0,83.0:2:0, 100:1:0,120:4:0,x:1,,:2,150,-3:0:0,90:q\"><content startOffset=\"0\" length=\"1\"/></paragraph>");
+    let c = parse::parse_content(&xml).unwrap();
+    let Block::Paragraph(p) = &c.body[0] else { panic!() };
+    use Align::{Center, Left, Right};
+    assert_eq!(p.tab_stops, vec![(83.0, Center), (90.0, Left), (100.0, Right), (120.0, Right), (150.0, Left), (200.0, Left)]);
+}
+
+fn item(attrs: &str) -> String {
+    format!("<paragraph {attrs}><content startOffset=\"0\" length=\"1\"/></paragraph>")
+}
+
+fn markers(elements: &str) -> Vec<Option<String>> {
+    paras(&parse::parse_content(&doc("a", elements)).unwrap().body).iter().map(|p| p.marker.clone()).collect()
+}
+
+fn numbered(id: u32, level: &str, kind: &str) -> String {
+    item(&format!("Numbered=\"true\" ListId=\"{id}\" ListLevel=\"{level}\" NumberType=\"NUMBER_TYPE_{kind}\""))
+}
+
+#[test]
+fn list_counters_and_kinds() {
+    let n = |id, level| numbered(id, level, "NUMBER_TRE");
+    let xml = [n(1, "1"), item(""), n(1, "1"), n(1, "2"), n(1, "2"), n(2, "1"), n(1, "1"), n(1, "2"), n(1, "0"), n(1, "1"), n(2, "1")].concat();
+    let got: Vec<String> = markers(&xml).into_iter().map(Option::unwrap_or_default).collect();
+    assert_eq!(got, ["1-", "", "2-", "1-", "2-", "1-", "3-", "1-", "1-", "1-", "2-"]);
+
+    let kinds = [("NUMBER_DOT", "1."), ("CHAR_SMALL_PARENTHESIS", "a)"), ("CHAR_BIG_DOT", "A."), ("ROMAN_SMALL_TRE", "i-"), ("ROMAN_BIG_PARENTHESIS", "I)"), ("SOMETHING_TRE", "1.")];
+    for (kind, want) in kinds {
+        assert_eq!(markers(&numbered(9, "1", kind)), [Some(want.to_string())], "{kind}");
+    }
+    let many = numbered(3, "1", "CHAR_SMALL_DOT").repeat(28);
+    assert_eq!(markers(&many)[25..], [Some("z.".into()), Some("aa.".into()), Some("ab.".into())]);
+    let many = numbered(3, "1", "ROMAN_SMALL_DOT").repeat(4000);
+    assert_eq!((markers(&many)[3998].as_deref(), markers(&many)[3999].as_deref()), (Some("mmmcmxcix."), Some("4000.")));
+    // Boş numaralı paragraf da sayılır.
+    let xml = doc("a", &format!("{}<paragraph Numbered=\"true\" ListId=\"4\"/>{}", numbered(4, "1", "NUMBER_DOT"), numbered(4, "1", "NUMBER_DOT")));
+    let c = parse::parse_content(&xml).unwrap();
+    assert_eq!(paras(&c.body).iter().filter_map(|p| p.marker.as_deref()).collect::<Vec<_>>(), ["1.", "2.", "3."]);
+}
+
+#[test]
+fn bullets() {
+    for (kind, want) in [("ELLIPSE", "•"), ("RECTANGLE", "■"), ("ARROW", "➤"), ("DIAMOND", "◆"), ("DIAMOND_2", "◊"), ("TRIANGLE", "▲"), ("RECTANGLE_D", "□"), ("YENI", "•")] {
+        assert_eq!(markers(&item(&format!("Bulleted=\"true\" BulletType=\"BULLET_TYPE_{kind}\""))), [Some(want.to_string())], "{kind}");
+    }
+}
+
+#[test]
+fn hostile_list_levels_are_cheap() {
+    let xml: String = (0..50_000usize).map(|i| numbered(1, &(i * 1_000_000_007).to_string(), "NUMBER_DOT")).collect();
+    let t = std::time::Instant::now();
+    assert_eq!(markers(&xml).len(), 50_000);
+    assert!(t.elapsed().as_secs() < 60, "{:?}", t.elapsed());
+}
+
+#[test]
+fn tab_element_covering_text_keeps_it() {
+    let xml = doc("ab\tcd\t", "<paragraph><tab startOffset=\"0\" length=\"5\"/><tab startOffset=\"5\" length=\"1\"/></paragraph>");
+    let c = parse::parse_content(&xml).unwrap();
+    let Block::Paragraph(p) = &c.body[0] else { panic!() };
+    assert_eq!(ptext(p), "ab\tcd\t");
+    assert_eq!(p.runs.iter().map(|r| r.kind).collect::<Vec<_>>(), [RunKind::Text, RunKind::Tab, RunKind::Text, RunKind::Tab]);
 }

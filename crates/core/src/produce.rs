@@ -4,7 +4,7 @@ use crate::document::{Document, SizePt};
 use crate::edit::PageRef;
 use crate::error::CoreError;
 use crate::marks::{Mark, Origin};
-use crate::marks_write::{count_images, supported_annots, write_page_marks, Expected};
+use crate::marks_write::{supported_annots, write_page_marks, Expected};
 use crate::{page_info_read, page_info_write};
 use crate::render::marks_draw::{DrawState, FontCache};
 use crate::save_options::{CompressLevel, EncryptionPolicy, OutputSecurity, SaveOptions};
@@ -102,6 +102,9 @@ pub(crate) struct Hooks {
     /// İlk eklemeli sayfadan son desteklenen açıklamayı düşürür (kayıt sonrası denetimi sınamak için).
     #[cfg(test)]
     pub drop_annot: bool,
+    /// İlk görsel eklemesinin XObject girdisini yazımdan sonra siler (kayıt sonrası görsel denetimini sınamak için).
+    #[cfg(test)]
+    pub drop_image_xobject: bool,
     #[cfg(test)]
     pub force_original_embed_fail: bool,
     #[cfg(test)]
@@ -1348,6 +1351,15 @@ fn write_marks(
             crate::marks_write::drop_last_supported(base, i as i32).map_err(pdf_err)?;
         }
     }
+    #[cfg(test)]
+    if _hooks.drop_image_xobject {
+        if let Some((i, name)) = expected.iter().enumerate().find_map(|(i, e)| e.as_ref()?.images.first().map(|n| (i, n.clone()))) {
+            let page = base.find_page(i as i32).map_err(pdf_err)?;
+            if let Some(mut xobjects) = page.get_dict_inheritable("Resources").map_err(pdf_err)?.and_then(|r| r.get_dict("XObject").ok().flatten()) {
+                xobjects.dict_delete(name.as_str()).map_err(pdf_err)?;
+            }
+        }
+    }
     Ok((expected, missing, marked))
 }
 
@@ -1486,6 +1498,17 @@ fn check_baked_text(
     Ok(())
 }
 
+/// Sayfa kaynaklarında `name` adlı XObject bir görsel mi.
+fn is_page_image(page: &PdfObject, name: &str) -> bool {
+    let subtype = || -> Result<Option<PdfObject>, mupdf::Error> {
+        let Some(resources) = page.get_dict_inheritable("Resources")? else { return Ok(None) };
+        let Some(xobjects) = resources.get_dict("XObject")? else { return Ok(None) };
+        let Some(item) = xobjects.get_dict(name)? else { return Ok(None) };
+        item.get_dict("Subtype")
+    };
+    subtype().ok().flatten().is_some_and(|s| s.as_name().is_ok_and(|n| n == b"Image"))
+}
+
 /// Geçici dosyayı yeniden açar; sayfa sayısı, her sayfanın metni, boyutu ve `/Rotate` değeri beklenenle eşleşmeli.
 fn verify(ws: &Workspace, req: &WriteRequest, tmp: &Path, built: &Built, security: &OutputSecurity, control: &mut WriteControl<'_, '_>, off_page: &[crate::drafts::Applied]) -> Result<EncryptionPolicy, CoreError> {
     #[cfg(test)]
@@ -1575,7 +1598,7 @@ fn verify(ws: &Workspace, req: &WriteRequest, tmp: &Path, built: &Built, securit
             }
         };
         // Eklemeli sayfada açıklama metni dışarıda bırakılarak karşılaştırılır (eklenen açıklamalar metni değiştirmesin).
-        let marked = built.marks[i];
+        let marked = built.marks[i].as_ref();
         let baked: Vec<_> = req.marks.as_ref().and_then(|m| m.get(&(pr.source, pr.page))).into_iter().flat_map(|marks| marks.iter())
             .filter_map(|p| match &p.mark {
                 Mark::TextBox { text, rect, bake: true, .. } => Some((expected_baked_text(text), *rect)),
@@ -1612,9 +1635,10 @@ fn verify(ws: &Workspace, req: &WriteRequest, tmp: &Path, built: &Built, securit
         crate::fields_write::verify_visible(&out, i, &built.fields, built.rotations[i]).map_err(|_| CoreError::FormVerifyFailed)?;
         if let Some(want) = marked {
             let page = out.find_page(i as i32).map_err(|_| CoreError::MarksVerifyFailed)?;
-            // Sabitlenmiş dosyada eklemeler sayfaya basılıdır: açıklama sayısı yerine görsel sayısı denetlenir (kalanlar `verify_flattened`'da).
-            let got = supported_annots(&page).and_then(|annots| Ok(Expected { annots: if req.flatten { want.annots } else { annots.len() }, images: count_images(&page)? }));
-            if got.ok() != Some(want) {
+            // Sabitlenmiş dosyada eklemeler sayfaya basılıdır: açıklama sayısı yerine yalnız görseller denetlenir (kalanlar `verify_flattened`'da).
+            let annots_ok = req.flatten || supported_annots(&page).is_ok_and(|a| a.len() == want.annots);
+            // Görsel denetimi adın bir görsele çözüldüğünü kanıtlar, sayfanın onu çizdiğini değil.
+            if !annots_ok || !want.images.iter().all(|name| is_page_image(&page, name)) {
                 return Err(CoreError::MarksVerifyFailed);
             }
             if let Some(states) = built.retained_annots.get(i).and_then(Option::as_ref).filter(|_| !req.flatten) {
@@ -2185,7 +2209,7 @@ mod tests {
         write(&mut ws, req(vec![pr(0), pr(1)], &out, true), &Hooks::default()).unwrap();
         // Çıktı 0,1 sırasında; istek ise 1,0 bekliyor: sayfa metinleri farklı olduğundan reddedilmeli.
         let swapped = req(vec![pr(1), pr(0)], &out, true);
-        for marks in [vec![None, None], vec![Some(Expected { annots: 0, images: 0 }); 2]] {
+        for marks in [vec![None, None], vec![Some(Expected { annots: 0, images: Vec::new() }); 2]] {
             let built = Built { rotations: vec![0, 0], warnings: vec![], baseline_orphans: None, marks, retained_annots: vec![], fields: Default::default(), page_info: Default::default(), cleaned_text: HashMap::new() };
         let mut control = WriteControl { hooks: &Hooks::default(), batch: None };
         assert_eq!(verify(&ws, &swapped, &out, &built, &OutputSecurity::Plain, &mut control, &[]).err(), Some(CoreError::VerifyFailed));

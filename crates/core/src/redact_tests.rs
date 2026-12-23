@@ -438,7 +438,7 @@ fn page_string(ws: &Workspace, index: u32) -> String {
 }
 
 /// Bütün nesneler ve çözülmüş akışlar arasında düz metin arar.
-fn contains_anywhere(pdf: &PdfDocument, needle: &str) -> bool {
+pub(super) fn contains_anywhere(pdf: &PdfDocument, needle: &str) -> bool {
     (1..pdf.xref_len().unwrap() as i32).any(|x| {
         let Ok(Some(obj)) = pdf.xref_object(x) else { return false };
         if obj.to_string().contains(needle) {
@@ -484,7 +484,7 @@ fn same_outside(a: &Shot, b: &Shot, rects: &[RectPt]) -> bool {
     })
 }
 
-fn flat(lines: &[crate::text::TextLine]) -> Vec<TextChar> {
+pub(super) fn flat(lines: &[crate::text::TextLine]) -> Vec<TextChar> {
     lines.iter().flat_map(|l| l.chars.clone()).collect()
 }
 
@@ -496,7 +496,7 @@ fn dev(a: &crate::QuadPt, b: &crate::QuadPt) -> f32 {
 }
 
 /// Silinmeyen her harf (ekran uzayında) ±0,01 pt aynı yerde mi; döndürülen: karşılaştırılan harf sayısı.
-fn assert_kept(before: &[TextChar], after: &[TextChar], areas: &[RectPt]) -> usize {
+pub(super) fn assert_kept(before: &[TextChar], after: &[TextChar], areas: &[RectPt]) -> usize {
     let inside = |q: &crate::QuadPt| {
         let (cx, cy) = ((q.ul.x + q.ur.x + q.ll.x + q.lr.x) / 4., (q.ul.y + q.ur.y + q.ll.y + q.lr.y) / 4.);
         areas.iter().any(|r| cx >= r.x - 0.3 && cx <= r.x + r.w + 0.3 && cy >= r.y - 0.3 && cy <= r.y + r.h + 0.3)

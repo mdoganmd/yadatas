@@ -1,0 +1,49 @@
+diff --git a/build.rs b/build.rs
+index 7939f56..77f5481 100644
+--- a/build.rs
++++ b/build.rs
+@@ -41,6 +41,7 @@ fn run() -> Result<()> {
+     println!("cargo:rerun-if-changed=mupdf/source/html/html-layout.c");
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-font-add.c");
+     println!("cargo:rerun-if-changed=mupdf/source/html/css-apply.c");
++    println!("cargo:rerun-if-changed=mupdf/source/fitz/stext-device.c");
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-write.c");
+     println!("cargo:rerun-if-changed=mupdf/source/fitz/load-jpeg.c");
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-image-rewriter.c");
+diff --git a/mupdf/source/fitz/stext-device.c b/mupdf/source/fitz/stext-device.c
+index e3ea386..1be9809 100644
+--- a/mupdf/source/fitz/stext-device.c
++++ b/mupdf/source/fitz/stext-device.c
+@@ -2469,7 +2469,8 @@ add_vector(fz_context *ctx, split_path_data *sp, fz_rect bbox, uint32_t flags)
+ 	{
+ 		/* Try to add the vector (this may resolve to an amendement to an existing vector block),
+ 		 * or a new block, or even being dropped entirely if it's clipped away. */
+-		b = add_vector_imp(ctx, sp->page, sp->dev, bbox, flags, sp->argb, sp->id, sp->exp);
++		/* yadatas: stroke rectangles are already widened in segment_finished; widen only once (as in 1.27.2). */
++		b = add_vector_imp(ctx, sp->page, sp->dev, bbox, flags, sp->argb, sp->id, (flags & FZ_STEXT_VECTOR_IS_RECTANGLE) ? 0 : sp->exp);
+ 		if (b)
+ 		{
+ 			/* b is the block we just modified. If we have a previous block (and it's different to
+@@ -2528,9 +2529,7 @@ segment_finished(fz_context *ctx, split_path_data *sp)
+ 		}
+ 	}
+ 
+-	/* We aren't a rectangle! */
+-	if (sp->stroke)
+-		bounds = fz_adjust_rect_for_stroke(ctx, bounds, sp->stroke, fz_identity);
++	/* We aren't a rectangle! yadatas: add_vector_imp widens by half the line width. */
+ 
+ 	if (sp->dev->flags & (FZ_STEXT_CLIP_RECT | FZ_STEXT_CLIP))
+ 		bounds = fz_intersect_rect(bounds, current_clip(ctx, sp->dev));
+@@ -2691,10 +2690,8 @@ add_vectors_from_path(fz_context *ctx, fz_stext_page *page, fz_stext_device *tde
+ 		segment_finished(ctx, &sp);
+ 
+ 	/* And flush any leftovers (not a rect - by construction!) */
+-	if (!fz_is_empty_rect(sp.leftovers))
++	if (fz_is_valid_rect(sp.leftovers))
+ 	{
+-		if (sp.stroke)
+-			sp.leftovers = fz_adjust_rect_for_stroke(ctx, sp.leftovers, sp.stroke, fz_identity);
+ 		add_vector(ctx, &sp, sp.leftovers, 0);
+ 	}
+ 

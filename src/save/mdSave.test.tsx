@@ -10,14 +10,14 @@ import { NoticeBar, type Notice } from "../shell/NoticeBar";
 import { useTabs } from "../tabs/useTabs";
 
 const mdSave = vi.fn<(...a: unknown[]) => Promise<FileStamp>>();
-const mdOpen = vi.fn<(p: string) => Promise<MdOpen>>();
+const mdOpen = vi.fn<(p: string, record?: boolean) => Promise<MdOpen>>();
 const mdStatus = vi.fn<(p: string, s: FileStamp) => Promise<MdStatus>>();
 const mdSavePdf = vi.fn<(...a: unknown[]) => Promise<unknown>>();
 const mdRecoveryWrite = vi.fn(async (_a: unknown) => "bk1");
 const mdRecoveryDiscard = vi.fn(async (_id: string) => {});
 vi.mock("../api/core", async (orig) => ({
   ...(await orig<typeof import("../api/core")>()),
-  mdSave: (...a: unknown[]) => mdSave(...a), mdOpen: (p: string) => mdOpen(p), mdStatus: (p: string, s: FileStamp) => mdStatus(p, s), mdSavePdf: (...a: unknown[]) => mdSavePdf(...a),
+  mdSave: (...a: unknown[]) => mdSave(...a), mdOpen: (p: string, ...r: boolean[]) => mdOpen(p, ...r), mdStatus: (p: string, s: FileStamp) => mdStatus(p, s), mdSavePdf: (...a: unknown[]) => mdSavePdf(...a),
   mdRecoveryWrite: (a: unknown) => mdRecoveryWrite(a), mdRecoveryDiscard: (id: string) => mdRecoveryDiscard(id),
 }));
 const saveDialog = vi.fn<(o: { defaultPath?: string; filters?: { name: string }[] }) => Promise<string | null>>();
@@ -72,7 +72,7 @@ describe("md save", () => {
   it("ctrl_s_saves_md_and_clears_dirty", async () => {
     setup();
     await act(async () => { await api.save(1, { onlyIfDirty: true }); });
-    expect(mdSave).toHaveBeenCalledWith(P, "# b", "lf", false, st(1), false);
+    expect(mdSave).toHaveBeenCalledWith(P, "# b", "lf", false, st(1));
     expect(tab()).toMatchObject({ dirty: false, md: { savedText: "# b", stamp: st(2) } });
   });
   it("save_after_unseen_external_change_asks", async () => {
@@ -95,7 +95,6 @@ describe("md save", () => {
     await act(async () => { await userEvent.click(await screen.findByRole("button", { name: t("md.keepMine") })); });
     expect(mdSave).toHaveBeenCalledTimes(2);
     expect(mdSave.mock.calls[1][4]).toEqual(st(5)); // beklenen = görülen disk damgası
-    expect(mdSave.mock.calls[1][5]).toBe(false); // asla zorlanmaz
     expect(tab()).toMatchObject({ dirty: false, md: { conflict: false, stamp: st(2) } });
   });
   it("keep_mine_on_save_path_second_change_asks_again", async () => {
@@ -114,6 +113,7 @@ describe("md save", () => {
     mdSave.mockRejectedValueOnce(changed());
     await act(async () => { void api.save(1); });
     await act(async () => { await userEvent.click(await screen.findByRole("button", { name: t("md.loadNew") })); });
+    expect(mdOpen).toHaveBeenLastCalledWith(P); // kullanıcının seçimi: belge son belgelerde başa geçer
     expect(tab()).toMatchObject({ dirty: false, md: { text: "# disk", stamp: st(5) } });
     expect(mdSave).toHaveBeenCalledTimes(1);
   });
@@ -123,7 +123,7 @@ describe("md save", () => {
     saveDialog.mockResolvedValueOnce("D:\\n\\yeni.md");
     await act(async () => { await api.save(1); });
     expect(saveDialog).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: "Adsız.md", filters: [{ name: t("dialog.mdFilter"), extensions: ["md"] }] }));
-    expect(mdSave).toHaveBeenCalledWith("D:\\n\\yeni.md", "yeni", "lf", false, null, false);
+    expect(mdSave).toHaveBeenCalledWith("D:\\n\\yeni.md", "yeni", "lf", false, null);
     expect(tab()).toMatchObject({ path: "D:\\n\\yeni.md", fileName: "yeni.md", dirty: false });
     saveDialog.mockResolvedValueOnce(null);
     act(() => { tabs.dispatch({ type: "mdEdited", tabId: 1, text: "daha" }); });
@@ -228,6 +228,7 @@ describe("md external change loop", () => {
     mdStatus.mockResolvedValue({ status: "changed", stamp: st(5) });
     await focus();
     expect(tab().md).toMatchObject({ text: "# disk", stamp: st(5) });
+    expect(mdOpen).toHaveBeenCalledWith(P, false); // son belgeler sırası değişmez
     expect(screen.queryByText(t("md.changedTitle"))).toBeNull();
   });
   it("external_change_dirty_asks", async () => {
@@ -248,7 +249,7 @@ describe("md external change loop", () => {
     expect(screen.queryByText(t("md.changedTitle"))).toBeNull();
     mdSave.mockClear();
     await act(async () => { await api.save(1); });
-    expect(mdSave.mock.calls[0][4]).toEqual(st(5)); expect(mdSave.mock.calls[0][5]).toBe(false);
+    expect(mdSave.mock.calls[0][4]).toEqual(st(5));
   });
   it("second_external_change_after_keep_asks_again", async () => {
     setup();
@@ -273,7 +274,6 @@ describe("md external change loop", () => {
     expect(mdSave).not.toHaveBeenCalled(); // sormadan yazılmaz
     await act(async () => { await userEvent.click(screen.getByRole("button", { name: t("md.keepMine") })); });
     expect(mdSave).toHaveBeenCalledTimes(1);
-    expect(mdSave.mock.calls[0][5]).toBe(false);
   });
   it("conflict_card_names_the_file", async () => {
     setup();
@@ -338,7 +338,7 @@ describe("md external change loop", () => {
     expect(mdSave).toHaveBeenCalledTimes(0);
     mdSave.mockClear();
     await act(async () => { await api.save(1); });
-    expect(mdSave).toHaveBeenCalledWith(P, "# a", "lf", false, st(7), false);
+    expect(mdSave).toHaveBeenCalledWith(P, "# a", "lf", false, st(7));
     expect(tab()).toMatchObject({ dirty: false, md: { diskGone: false } });
   });
 });
