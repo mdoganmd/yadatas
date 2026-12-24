@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { RecentDoc } from "../api/core";
@@ -19,51 +19,39 @@ const home = (over: { recent: RecentDoc[] | null }) => {
 };
 
 describe("Home", () => {
-  it("puts the brand above the existing content and leaves the slogan line empty", () => {
+  it("puts the brand above the tools and the recent list", () => {
     home({ recent: rec });
-    const heading = screen.getByRole("heading", { level: 1, name: "Yadataş" });
-    const brand = heading.parentElement!;
+    const brand = screen.getByRole("heading", { level: 1, name: "Yadataş" }).parentElement!;
     expect(brand.querySelector("img")).toHaveAttribute("src", brandMark);
-    expect(brand.querySelector(".home-brand-space")).toBeEmptyDOMElement();
     expect(brand).toHaveTextContent(/^Yadataş$/);
-    expect(brand.nextElementSibling).toContainElement(screen.getByRole("heading", { name: "Son belgeler" }));
+    expect(brand.nextElementSibling).toContainElement(screen.getByRole("button", { name: "Dosya seç" }));
+    expect(brand.nextElementSibling!.nextElementSibling).toContainElement(screen.getByRole("heading", { name: "Son belgeler" }));
   });
   it("lists recent documents with folder, last page and a doc icon", () => {
     home({ recent: rec });
     const rows = screen.getAllByRole("button", { name: /sayfada kaldınız/ });
     expect(rows).toHaveLength(5);
-    expect(rows[0]).toHaveTextContent("sozlesme-taslagi.pdf"); expect(rows[0]).toHaveTextContent("D:\\Belgeler\\Sözleşmeler");
+    expect(rows[0]).toHaveTextContent("sozlesme-taslagi.pdf"); expect(rows[0].querySelector("small")).toHaveTextContent(/^Belgeler\\Sözleşmeler$/);
+    expect(rows[0]).toHaveAttribute("title", "D:\\Belgeler\\Sözleşmeler\\sozlesme-taslagi.pdf");
     expect(rows[0]).toHaveTextContent("12. sayfada kaldınız"); expect(rows[0].querySelector("svg")).not.toBeNull();
   });
   it("clicking a row opens that path", async () => {
     const p = home({ recent: rec }); await userEvent.click(screen.getByText("sozlesme-taslagi.pdf"));
     expect(p.onOpenRecent).toHaveBeenCalledWith("D:\\Belgeler\\Sözleşmeler\\sozlesme-taslagi.pdf");
   });
-  it("puts the Scan tool after Converter and opens it", async () => {
+  it("shows the six tools in reading order and wires each one", async () => {
     const p = home({ recent: rec });
-    const scan = screen.getByRole("button", { name: "Tara" });
-    expect(screen.getByRole("button", { name: "Dönüştürücü" }).nextElementSibling).toBe(scan);
-    expect(scan.nextElementSibling).toBe(screen.getByRole("button", { name: "Sıkıştır" }));
-    await userEvent.click(scan);
-    expect(p.onScan).toHaveBeenCalledTimes(1);
-  });
-  it("new_markdown_pill_is_last_in_tool_row_and_fires", async () => {
-    const p = home({ recent: rec });
-    const pill = screen.getByRole("button", { name: "Yeni Markdown" });
-    expect(pill).toHaveClass("tpill");
-    expect(pill.previousElementSibling).toBe(screen.getByRole("button", { name: "Sıkıştır" }));
-    expect(pill.nextElementSibling).toBeNull();
-    expect(pill.querySelector("svg")).not.toBeNull();
-    await userEvent.click(pill);
-    expect(p.onNewMarkdown).toHaveBeenCalledTimes(1);
+    const tools = [["Birleştir", p.onMerge], ["Böl", p.onSplit], ["Sıkıştır", p.onCompress], ["Dönüştür", p.onConvert], ["Tara", p.onScan], ["Yeni Markdown", p.onNewMarkdown]] as const;
+    const buttons = within(screen.getByRole("group")).getAllByRole("button");
+    expect(buttons.map((b) => b.textContent)).toEqual(tools.map(([name]) => name));
+    for (const [i, [, fn]] of tools.entries()) {
+      expect(buttons[i].querySelector("svg")).not.toBeNull();
+      await userEvent.click(buttons[i]);
+      expect(fn).toHaveBeenCalledTimes(1);
+    }
   });
   it("history off hides the whole section", () => {
     home({ recent: null }); expect(screen.queryByText("Son belgeler")).toBeNull(); expect(screen.queryByText("Geçmişi temizle")).toBeNull();
-  });
-  it("hgrid is solo only when history is off", () => {
-    const { unmount } = render(<Home recent={null} onPick={vi.fn()} onMerge={vi.fn()} onSplit={vi.fn()} onConvert={vi.fn()} onScan={vi.fn()} onCompress={vi.fn()} onNewMarkdown={vi.fn()} onOpenRecent={vi.fn()} onClearHistory={vi.fn(async () => {})} />);
-    expect(document.querySelector(".hgrid")).toHaveClass("solo"); unmount();
-    home({ recent: rec }); expect(document.querySelector(".hgrid")).not.toHaveClass("solo");
   });
   it("empty history shows a quiet line and no clear button", () => {
     home({ recent: [] }); expect(screen.getByText("Henüz belge açılmadı.")).toBeInTheDocument(); expect(screen.queryByText("Geçmişi temizle")).toBeNull();
@@ -80,19 +68,8 @@ describe("Home", () => {
     expect(screen.getByText("PDF, UDF ya da Markdown dosyasını buraya sürükleyin ya da seçin")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Dosya seç" })); expect(p.onPick).toHaveBeenCalled();
   });
-  it("merge and split buttons below the open card", async () => {
-    const p = home({ recent: rec });
-    const merge = screen.getByRole("button", { name: "Birleştir" }), split = screen.getByRole("button", { name: "Böl" });
-    const drop = document.querySelector(".drop")!;
-    expect(drop.compareDocumentPosition(merge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(merge.compareDocumentPosition(split) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // sıra: Birleştir, Böl
-    expect(merge.querySelector("svg")).not.toBeNull();
-    await userEvent.click(merge); expect(p.onMerge).toHaveBeenCalledTimes(1);
-    await userEvent.click(split); expect(p.onSplit).toHaveBeenCalledTimes(1);
-  });
   it("no coming-soon text", () => {
     home({ recent: rec });
     expect(screen.queryByText(/yakında/i)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Dönüştür" })).toBeNull();
   });
 });

@@ -22,6 +22,7 @@ mod recovery;
 mod sessions;
 mod store;
 mod udf_tab;
+mod update;
 mod window_state;
 mod windows;
 #[cfg(test)]
@@ -42,6 +43,10 @@ pub fn run() {
     pdf_core::install_font_loader();
     let startup_file = args.file;
     let data_dir = args.data_dir;
+    #[cfg(debug_assertions)]
+    let update_source = update::Source::debug(args.update_test.as_deref());
+    #[cfg(not(debug_assertions))]
+    let update_source = update::Source::Release;
     tauri::Builder::default()
         // Tek kopya eklentisi, belgesine göre ilk eklenti olmalıdır.
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
@@ -61,6 +66,8 @@ pub fn run() {
             });
         }))
         .plugin(tauri_plugin_dialog::init())
+        // Arayüze izni verilmez; yalnız update.rs kullanır.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(pending::PendingPaths::new())
         .manage(windows::Windows::default())
         .manage(sessions::Sessions::new())
@@ -81,11 +88,16 @@ pub fn run() {
                     d
                 }
             };
+            // Store ilk kez yazmadan önce bakılır: dosya varsa bu ilk kurulum değildir.
+            let had_data = ["settings.json", "window-state.json", "history.json"].iter().any(|f| dir.join(f).exists());
             app.manage(recovery::Recovery::new(&dir));
             // Süpürme eşzamanlı ve `Prefetch::start`'tan önce: "Birlikte aç" ile gelen UDF'nin geçici dosyası silinmesin.
             udf_tab::sweep_udf_tmp(&dir);
             app.state::<sessions::Sessions>().set_data_dir(dir.clone());
-            app.manage(store::Store::load(dir));
+            let store = store::Store::load(dir);
+            let current = app.package_info().version.to_string();
+            app.manage(update::Updates::start(&store, &current, had_data, update_source));
+            app.manage(store);
             let handle = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
                 handle.state::<recovery::Recovery>().sweep_startup();
@@ -113,8 +125,11 @@ pub fn run() {
             Ok(())
         })
         .on_page_load(|webview, payload| {
-            if webview.label() == "main" && matches!(payload.event(), PageLoadEvent::Finished) {
-                webview.state::<perf::Perf>().window_loaded();
+            if matches!(payload.event(), PageLoadEvent::Finished) {
+                if webview.label() == "main" {
+                    webview.state::<perf::Perf>().window_loaded();
+                }
+                update::page_loaded(webview.app_handle());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -146,6 +161,13 @@ pub fn run() {
             form_cmds::set_field,
             form_cmds::save_flattened,
             commands::open_external,
+            update::update_state,
+            update::update_check_now,
+            update::update_download,
+            update::update_cancel,
+            update::update_open_release,
+            update::update_take_notes,
+            update::update_notes_shown,
             commands::set_generation,
             commands::close_document,
             recovery::recovery_write,
@@ -162,6 +184,9 @@ pub fn run() {
             windows::new_window,
             windows::window_closing,
             windows::window_open,
+            windows::update_close_refused,
+            windows::update_close_begin,
+            windows::window_busy,
             commands::get_settings,
             commands::update_settings,
             backdrop::set_window_backdrop,
@@ -231,6 +256,10 @@ pub fn run() {
                 let windows = app.state::<windows::Windows>();
                 if windows.defer_exit() {
                     api.prevent_exit();
+                } else if windows.install_pending() {
+                    // Temizlik çoktan bitmiş: süreç bitmeden kurucu başlatılır.
+                    api.prevent_exit();
+                    windows::exit_or_install(app);
                 }
             }
         });

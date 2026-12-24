@@ -201,12 +201,19 @@ pub fn get_settings(store: State<'_, Store>) -> Settings {
 #[tauri::command]
 pub fn update_settings(window: Window, store: State<'_, Store>, recovery: State<'_, Recovery>, patch: SettingsPatch) -> Result<Settings, ErrorDto> {
     let app = window.app_handle();
-    recovery.set_settings(&store, patch, |merged| {
+    let consented = patch.update_consent == Some(true);
+    let result = recovery.set_settings(&store, patch, |merged| {
         let windows = app.webview_windows();
         emit_settings(windows.keys().map(String::as_str), window.label(), merged, |label, settings| {
             let _ = app.emit_to(label, "settings-changed", settings);
         });
-    })
+    });
+    // İzin yazıldıysa (kurtarma temizliği hata verse de) zamanı gelen denetim hemen yapılır.
+    if consented {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move { crate::update::auto_check(&app).await });
+    }
+    result
 }
 
 fn emit_settings<'a>(

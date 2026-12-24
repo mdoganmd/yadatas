@@ -8,7 +8,7 @@
   --brand-font:"Outfit",var(--font); --brand-weight:600;
   --tb-brand-size:32px; --tb-brand-mark:24px;
   --home-brand-logo:56px;
-  --home-brand-name-size:32px; --home-brand-name-line:38px; --home-brand-space:19px;
+  --home-brand-name-size:32px; --home-brand-name-line:38px;
   --about-logo:36px; --about-name-size:16px; --about-name-line:20px; --about-version-line:16px; --about-privacy-line:19px;
 
   --surface-a-outer:#EDE6D8; --surface-a-panel:rgba(252,249,243,.94);
@@ -121,7 +121,8 @@
 
 :root{
   --drop-line:rgba(74,91,107,.42); --drop-bw:1.5px; --btn-h:34px; --btn-ic:18px; --lbl-ls:.07em;
-  --home-w:920px; --home-left-min:300px; --home-left-max:380px; --drop-min-h:240px; --dico-size:44px;
+  --home-w:920px; --drop-min-h:240px; --dico-size:44px;
+  --home-row-h:210px; --home-tool-ic:22px; --home-line:18px; --home-name-line:20px; --home-rec-w:560px; --home-rec-h:36px;
 }
 [data-theme=dark]{--drop-line:rgba(169,177,191,.40)}
 
@@ -168,9 +169,6 @@
 
 :root{--org-drag-shadow:0 18px 42px rgba(20,28,48,.26),0 4px 12px rgba(20,28,48,.14); --org-float-w:150px; --org-float-rot:2.2deg; --org-float-scale:1.03; --org-offscreen:-9999px;}
 [data-theme=dark]{--org-drag-shadow:0 22px 48px rgba(0,0,0,.62),0 6px 14px rgba(0,0,0,.40)}
-
-/* 1C-1: ana sayfa araç düğmeleri (mockups/1c/bol-birlestir/giris-sonra.html?v=b) */
-:root{--tool-row-gap:var(--sp-2); --tool-pill-h:34px; --tool-pill-pad:0 var(--sp-3)}
 
 /* 1C-1: Birleştir penceresi (mockups/1c/bol-birlestir-2/birlestir.html?v=a) ve çıktı klasörü ayarı (mockups/1c/bol-birlestir/ayar.html) */
 :root{

@@ -162,7 +162,7 @@ it("Markdown → PDF finished notes: the five notes with their counts, and rows 
   expect(row("ok.md")).toHaveTextContent("ok.pdf");
   expect(row("ok.md").querySelector(".cv-subnote")).toBeNull();
   expect(row("img.md")).toHaveTextContent("2 resim eklenemedi.");
-  expect(row("img.md")).toHaveTextContent("1 web resmi eklenmedi; uygulama internete bağlanmaz.");
+  expect(row("img.md")).toHaveTextContent("1 web resmi eklenmedi; web resimleri yüklenmez.");
   expect(row("old.md")).toHaveTextContent("Dosya UTF-8 değil; Türkçe Windows kodlamasıyla okundu.");
   expect(row("void.md")).toHaveTextContent("Dosya boş.");
   expect(row("wide.md")).toHaveTextContent("4 tablo sayfaya sığmadı.");
@@ -273,7 +273,7 @@ it("every new Markdown message exists in Turkish and English, with the approved 
     "convert.narrow": ["Dar", "Narrow"], "convert.wide": ["Geniş", "Wide"], "convert.small": ["Küçük", "Small"], "convert.large": ["Büyük", "Large"],
     "convert.outPdfFromMd": ["Çıktı: <ad>.pdf · başlıklar yer imi olarak eklenir.", "Output: <name>.pdf · headings become bookmarks."],
     "convert.mdFailedImages": ["{n} resim eklenemedi.", "{n} image(s) could not be added."],
-    "convert.mdWebImages": ["{n} web resmi eklenmedi; uygulama internete bağlanmaz.", "{n} web image(s) not added; the app does not connect to the internet."],
+    "convert.mdWebImages": ["{n} web resmi eklenmedi; web resimleri yüklenmez.", "{n} web image(s) not added; web images are not loaded."],
     "convert.mdDecoded1254": ["Dosya UTF-8 değil; Türkçe Windows kodlamasıyla okundu.", "The file is not UTF-8; it was read with the Turkish Windows encoding."],
     "convert.mdEmpty": ["Dosya boş.", "The file is empty."],
     "convert.mdOverflowedTables": ["{n} tablo sayfaya sığmadı.", "{n} table(s) did not fit on the page."],

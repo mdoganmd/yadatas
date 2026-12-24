@@ -5,8 +5,8 @@ import { Icon } from "../icons/Icon";
 export type NoticeKind = "info" | "error" | "ok";
 export interface NoticeAction { label: string; run(): void; accent?: boolean }
 /** En çok bir eylem; hata her zaman kalıcıdır. sub: ikinci satırlar; closable: kapatma düğmesi (hata zaten kapatılır); alert: uyarı simgesi; lead: " · " öncesi kalın; onClose: kullanıcı X'e bastı. */
-export interface NoticeOpts { kind?: NoticeKind; action?: NoticeAction; sticky?: boolean; sub?: string[]; closable?: boolean; alert?: boolean; lead?: boolean; onClose?(): void }
-export interface Notice { id: number; text: string; kind: NoticeKind; action?: NoticeAction; sticky: boolean; sub?: string[]; closable?: boolean; alert?: boolean; lead?: boolean; onClose?(): void }
+export interface NoticeOpts { kind?: NoticeKind; action?: NoticeAction; sticky?: boolean; sub?: string[]; closable?: boolean; alert?: boolean; lead?: boolean; onClose?(): void; wrap?: boolean /* uzun metin kesilmez, sarar */ }
+export interface Notice { id: number; text: string; kind: NoticeKind; action?: NoticeAction; sticky: boolean; sub?: string[]; closable?: boolean; alert?: boolean; lead?: boolean; onClose?(): void; wrap?: boolean }
 export interface NoticeProgress { done: number; total: number; onCancel(): void }
 export const NOTICE_MS = 5000; // bilgi uyarısı bu süre sonra kendiliğinden silinir
 
@@ -27,7 +27,7 @@ function Pill({ notice, hidden, onDismiss }: { notice: Notice; hidden: boolean; 
   }, [timed, paused, hidden, notice.id, onDismiss]);
   const close = err || !!notice.closable;
   const btn = !!notice.action || close;
-  const multi = !!notice.sub?.length;
+  const multi = !!notice.sub?.length || !!notice.wrap;
   const [bold, rest] = notice.lead && notice.text.includes(" · ") ? notice.text.split(/(?= · )/, 2) : [null, notice.text];
   const text = bold ? <><strong>{bold}</strong>{rest}</> : notice.text;
   return (
@@ -39,7 +39,7 @@ function Pill({ notice, hidden, onDismiss }: { notice: Notice; hidden: boolean; 
           <Icon name={icon} />
         </span>
       ) : <Icon name={err || notice.alert ? "alert" : icon} className="nb-ic" />}
-      {multi
+      {notice.sub?.length
         ? <div className="nb-stack"><span className="nb-tx" title={notice.text}>{text}</span>{notice.sub!.map((s) => <span key={s} className="nb-sub">{s}</span>)}</div>
         : <span className="nb-tx" title={notice.text}>{text}</span>}
       {notice.action && <button type="button" className={`nb-act${notice.action.accent ? " is-accent" : ""}`} onClick={notice.action.run}>{notice.action.label}</button>}

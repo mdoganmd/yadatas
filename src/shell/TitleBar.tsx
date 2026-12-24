@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import brandMark from "../assets/brand/yadatas-isaret.svg";
 import { t } from "../i18n";
 import { Icon } from "../icons/Icon";
+import { UpdateButton } from "../update/UpdateButton";
 import { usePointerReorder } from "./usePointerReorder";
 
 export interface TabView { id: number; title: string; dirty: boolean; saving?: boolean; udf?: boolean; md?: boolean }
@@ -179,6 +180,7 @@ export function TitleBar({ tabs, activeId, onActivate, onMove, onClose, onNew, o
           <Icon name="gear" />
         </button>
       )}
+      <UpdateButton blocked={modalOpen} />
       {!mdActive && <button type="button" className="ib tbgear tbview" data-nav-keys aria-label={t("rail.thumbs")} data-tip={t("rail.thumbs")} aria-pressed={thumbsOpen} aria-disabled={viewDisabled ? "true" : undefined} onClick={() => !viewDisabled && onToggleThumbs()}>
         <Icon name="thumbs" />
       </button>}

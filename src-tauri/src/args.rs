@@ -5,6 +5,9 @@ pub struct Args {
     pub file: Option<PathBuf>,
     pub perf_log: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
+    /// Yalnız deneme derlemesi: güncelleme denemesinin ayar dosyası.
+    #[cfg(debug_assertions)]
+    pub update_test: Option<PathBuf>,
 }
 
 /// `args[0]` program adıdır. Uzantısı `.pdf`, `.udf`, `.md` ya da `.markdown` olan ilk argüman dosyadır; `--perf-log <yol>` ölçüm çıktısının, `--data-dir <yol>` veri klasörünün yeridir.
@@ -13,6 +16,11 @@ pub fn parse_args(args: Vec<String>) -> Args {
     let mut out = Args::default();
     let mut it = args.into_iter().skip(1).peekable();
     while let Some(a) = it.next() {
+        #[cfg(debug_assertions)]
+        if let Some(v) = a.strip_prefix("--update-test=") {
+            out.update_test = Some(v).filter(|v| !v.is_empty()).map(PathBuf::from);
+            continue;
+        }
         if a == "--perf-log" || a == "--data-dir" {
             let value = it.next_if(|v| !v.starts_with("--")).filter(|v| !v.is_empty()).map(PathBuf::from);
             if a == "--perf-log" { out.perf_log = value } else { out.data_dir = value }
@@ -40,6 +48,12 @@ pub fn resolve_against(cwd: &Path, file: PathBuf) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(debug_assertions)]
+    #[test] fn update_test_flag_is_read() {
+        let a = parse_args(["PDF.exe", r"--update-test=D:\d\u.json", "a.pdf"].map(String::from).to_vec());
+        assert_eq!(a.update_test.as_deref(), Some(Path::new(r"D:\d\u.json")));
+        assert_eq!(a.file.as_deref(), Some(Path::new("a.pdf")));
+    }
     #[test] fn parses_file_and_perf_log() {
         let a = parse_args([r"PDF.exe", r"C:\a b\ğ.pdf", "--perf-log", "o.json"].map(String::from).to_vec());
         assert_eq!(a.file.as_deref(), Some(std::path::Path::new(r"C:\a b\ğ.pdf")));

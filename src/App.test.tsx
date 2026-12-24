@@ -79,6 +79,8 @@ const recoveryWrite = vi.fn<typeof import("./api/core").recoveryWrite>();
 const listSignatures = vi.fn(async () => []);
 const updatePosition = vi.fn(async (..._a: (number | boolean)[]) => {});
 let storedSettings: Settings;
+const updateTakeNotes = vi.fn(async (): Promise<string | null> => null);
+const updateNotesShown = vi.fn(async () => {});
 const updateSettings = vi.fn(async (patch: Partial<Settings>) => {
   storedSettings = { ...storedSettings, ...patch };
   return storedSettings;
@@ -139,6 +141,8 @@ const scanBuildMock = vi.fn<typeof import("./api/core").scanBuild>();
 vi.mock("./api/core", async (orig) => ({
   ...(await orig<typeof import("./api/core")>()),
   batchOfficePdf: (...a: Parameters<typeof batchOfficeMock>) => batchOfficeMock(...a),
+  updateTakeNotes: () => updateTakeNotes(),
+  updateNotesShown: () => updateNotesShown(),
   onBatchOfficeProgress: async () => () => {},
   officeApps: async () => ({ word: true, excel: true, powerpoint: true }),
   scanAdd: (paths: string[]) => scanAddMock(paths),
@@ -178,6 +182,10 @@ vi.mock("./api/core", async (orig) => ({
   newWindow: () => newWindow(),
   windowClosing: () => windowClosing(),
   windowOpen: () => windowOpen(),
+  onUpdateClose: async (cb: (id: number) => void) => { updateCloseHandler = cb; return () => {}; },
+  updateCloseBegin: (id: number) => updateCloseBegin(id),
+  windowBusy: (busy: boolean) => windowBusy(busy),
+  updateCloseRefused: () => updateCloseRefused(),
   setWindowBackdrop: (...args: Parameters<typeof setWindowBackdrop>) => setWindowBackdrop(...args),
   clearHistory: async () => {},
   mergePdfs: (...a: Parameters<typeof mergePdfs>) => mergePdfs(...a),
@@ -229,6 +237,10 @@ vi.mock("@tauri-apps/api/webview", () => ({
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn(async () => null) }));
 let closeHandler: (e: { preventDefault(): void }) => void = () => {};
+let updateCloseHandler: (id: number) => void = () => {};
+const updateCloseBegin = vi.fn(async (_id: number) => true);
+const windowBusy = vi.fn(async (_busy: boolean) => {});
+const updateCloseRefused = vi.fn(async () => {});
 const destroyWindow = vi.fn();
 const closeWindow = vi.fn();
 const setFullscreen = vi.fn(async (_b: boolean) => {});
@@ -311,12 +323,11 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); setLang("tr"); delete document.documentElement.dataset.theme; });
 
-it("opens batch compression from the tool after Converter", async () => {
+it("opens batch compression from the tool before Converter", async () => {
   render(<App initialSettings={DEFAULT_SETTINGS} />);
-  const converter = await screen.findByRole("button", { name: "Dönüştürücü" });
+  const converter = await screen.findByRole("button", { name: "Dönüştür" });
   const compress = screen.getByRole("button", { name: "Sıkıştır" });
-  expect(converter.nextElementSibling).toBe(screen.getByRole("button", { name: "Tara" }));
-  expect(screen.getByRole("button", { name: "Tara" }).nextElementSibling).toBe(compress);
+  expect(compress.nextElementSibling).toBe(converter);
   fireEvent.click(compress);
   expect(await screen.findByRole("dialog", { name: "Toplu sıkıştır" })).toBeVisible();
 });
@@ -4203,8 +4214,8 @@ it("App: converter merge opens merge sheet", async () => {
   batchOfficeMock.mockResolvedValueOnce({ cancelled: false, outcomes: [{ kind: "written", path: "D:/Out/a.pdf" }, { kind: "written", path: "D:/Out/b.pdf" }] });
   render(<App initialSettings={{ ...DEFAULT_SETTINGS, outputMode: "fixed", outputDir: "D:/Out" }} />);
   await flush();
-  await userEvent.click(screen.getByRole("button", { name: "Dönüştürücü" }));
-  const sheet = await screen.findByRole("dialog", { name: "Dönüştürücü" });
+  await userEvent.click(screen.getByRole("button", { name: "Dönüştür" }));
+  const sheet = await screen.findByRole("dialog", { name: "Dönüştür" });
   fireEvent.click(within(sheet).getByRole("radio", { name: "Office → PDF" }));
   await flush();
   await act(async () => dropHandler({ payload: { type: "drop", paths: ["C:/a.docx", "C:/b.docx"] } }));
@@ -4213,7 +4224,7 @@ it("App: converter merge opens merge sheet", async () => {
   await flush();
   await userEvent.click(within(sheet).getByRole("button", { name: "Birleştir" }));
   await flush();
-  expect(screen.queryByRole("dialog", { name: "Dönüştürücü" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Dönüştür" })).toBeNull();
   const merge = await screen.findByRole("dialog", { name: "Birleştir" });
   await waitFor(() => expect(within(merge).getByText("a.pdf")).toBeInTheDocument());
   expect(within(merge).getByText("b.pdf")).toBeInTheDocument();
@@ -4222,8 +4233,8 @@ it("App: converter merge opens merge sheet", async () => {
 it("native_drop_goes_to_converter", async () => {
   render(<App initialSettings={DEFAULT_SETTINGS} />);
   await flush();
-  await userEvent.click(screen.getByRole("button", { name: "Dönüştürücü" }));
-  const sheet = await screen.findByRole("dialog", { name: "Dönüştürücü" });
+  await userEvent.click(screen.getByRole("button", { name: "Dönüştür" }));
+  const sheet = await screen.findByRole("dialog", { name: "Dönüştür" });
   await act(async () => dropHandler({ payload: { type: "drop", paths: ["C:/photo.jpg", "C:/notes.txt"] } }));
   expect(within(sheet).getByText("photo.jpg")).toBeInTheDocument();
   expect(within(sheet).getByText("notes.txt")).toBeInTheDocument();
@@ -4650,7 +4661,7 @@ describe("OCR languages in Settings", () => {
 });
 
 describe("Scan tool", () => {
-  const FIXED: Settings = { ...DEFAULT_SETTINGS, outputMode: "fixed", outputDir: "D:\\Out" };
+  const FIXED: Settings = { ...DEFAULT_SETTINGS, outputMode: "fixed", outputDir: "D:\\Out", updateConsent: false }; // ortak tohum bu satırdan sonra işler
   const photo = ["C:/photos/a.jpg"];
   const openScan = async () => {
     render(<App initialSettings={FIXED} />); await flush();
@@ -5133,5 +5144,250 @@ describe("Markdown open paths (5B)", () => {
     expect(setFullscreen).toHaveBeenCalledWith(true);
     await flush();
     expect(setFullscreen).not.toHaveBeenCalledWith(false);
+  });
+});
+
+describe("güncelleme için kapanış", () => {
+  const start = async (settings: Settings = DEFAULT_SETTINGS) => { render(<App initialSettings={settings} />); await flush(); };
+  const ask = async () => { await act(async () => updateCloseHandler(7)); await flush(); };
+  const closeRequest = async () => { await act(async () => closeHandler({ preventDefault() {} })); await flush(); };
+  const refusedBusy = () => {
+    expect(updateCloseRefused).toHaveBeenCalledOnce();
+    expect(closeWindow).not.toHaveBeenCalled();
+    expect(noticeBar().getByText(t("update.busy"))).toBeInTheDocument();
+  };
+  beforeEach(() => {
+    updateCloseRefused.mockClear(); windowBusy.mockClear();
+    updateCloseBegin.mockClear(); updateCloseBegin.mockResolvedValue(true);
+  });
+
+  it("iş yokken pencereyi bugünkü yoldan kapatır", async () => {
+    await start(); await open("a");
+    await ask();
+    expect(updateCloseBegin).toHaveBeenCalledExactlyOnceWith(7);
+    expect(closeWindow).toHaveBeenCalledOnce();
+    await closeRequest();
+    expect(destroyWindow).toHaveBeenCalledOnce();
+    expect(updateCloseRefused).not.toHaveBeenCalled();
+  });
+
+  it("geç gelen istek bir şey yapmaz", async () => {
+    updateCloseBegin.mockResolvedValue(false);
+    await start(); await open("a");
+    await ask();
+    expect(closeWindow).not.toHaveBeenCalled();
+    expect(updateCloseRefused).not.toHaveBeenCalled();
+  });
+
+  it("dönüştürme sürerken bildirir ve kapatmaya başlamaz; bitince bayrak iner", async () => {
+    let done!: () => void;
+    batchOfficeMock.mockReturnValueOnce(new Promise((r) => { done = () => r({ cancelled: false, outcomes: [{ kind: "written", path: "D:/Out/a.pdf" }] }); }));
+    await start({ ...DEFAULT_SETTINGS, outputMode: "fixed", outputDir: "D:/Out" });
+    expect(windowBusy).toHaveBeenLastCalledWith(false);
+    await userEvent.click(screen.getByRole("button", { name: "Dönüştür" }));
+    const sheet = await screen.findByRole("dialog", { name: "Dönüştür" });
+    fireEvent.click(within(sheet).getByRole("radio", { name: "Office → PDF" })); await flush();
+    await act(async () => dropHandler({ payload: { type: "drop", paths: ["C:/a.docx"] } }));
+    await waitFor(() => expect(within(sheet).getByRole("button", { name: "Dönüştür" })).toBeEnabled());
+    fireEvent.click(within(sheet).getByRole("button", { name: "Dönüştür" })); await flush();
+    expect(windowBusy).toHaveBeenLastCalledWith(true);
+    await ask();
+    refusedBusy();
+    await act(async () => done()); await flush();
+    expect(windowBusy).toHaveBeenLastCalledWith(false);
+  });
+
+  it("tarama derlenirken kapatmaya başlamaz", async () => {
+    scanBuildMock.mockReset(); scanBuildMock.mockReturnValue(new Promise(() => {}));
+    URL.createObjectURL = vi.fn(() => "blob:x"); URL.revokeObjectURL = vi.fn();
+    await start({ ...DEFAULT_SETTINGS, outputMode: "fixed", outputDir: "D:\\Out" });
+    await userEvent.click(screen.getByRole("button", { name: "Tara" }));
+    const sheet = await screen.findByRole("dialog", { name: "Tara" });
+    await act(async () => dropHandler({ payload: { type: "drop", paths: ["C:/photos/a.jpg"] } })); await flush();
+    await waitFor(() => expect(within(sheet).getAllByRole("listitem")).toHaveLength(1));
+    await userEvent.click(within(sheet).getByRole("button", { name: t("scan.run") }));
+    await waitFor(() => expect(scanBuildMock).toHaveBeenCalled());
+    expect(windowBusy).toHaveBeenLastCalledWith(true);
+    await ask();
+    refusedBusy();
+  });
+
+  it("yazdırma sürerken kapatmaya başlamaz", async () => {
+    await start(); await open("a");
+    fireEvent.keyDown(window, { key: "p", ctrlKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Yazdır" }); await flush();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Yazdır" })); await flush();
+    expect(windowBusy).toHaveBeenLastCalledWith(true);
+    await ask();
+    refusedBusy();
+    expect(cancelPrintMock).not.toHaveBeenCalled();
+    await act(async () => { finishPrint({ sent: 3, total: 3, cancelled: false, error: null }); }); await flush();
+    expect(windowBusy).toHaveBeenLastCalledWith(false);
+  });
+
+  it("OCR sürerken kapatmaya başlamaz", async () => {
+    runOcrMock.mockReturnValue(new Promise(() => {}));
+    await start(); await open("a");
+    await userEvent.click(screen.getByRole("button", { name: "Tüm araçlar" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Metni tanı (OCR)" })); await flush();
+    expect(windowBusy).toHaveBeenLastCalledWith(true);
+    await ask();
+    refusedBusy();
+    expect(cancelOcrMock).not.toHaveBeenCalled();
+  });
+
+  it("birleştirme sürerken kapatmaya başlamaz", async () => {
+    mergePdfs.mockReturnValueOnce(new Promise(() => {}));
+    await start({ ...DEFAULT_SETTINGS, outputMode: "fixed", outputDir: "D:/Out" });
+    const label = t("merge.title");
+    await userEvent.click(screen.getByRole("button", { name: label }));
+    await screen.findByRole("dialog", { name: label });
+    await act(async () => dropHandler({ payload: { type: "drop", paths: ["a.pdf", "b.pdf"] } })); await flush();
+    await userEvent.click(within(screen.getByRole("dialog", { name: label })).getByRole("button", { name: t("merge.run") })); await flush();
+    await ask();
+    refusedBusy();
+  });
+
+  it("açık soru varken ret bildirir; elle kapatmada bildirmez", async () => {
+    docs.a = { ...docs.a, canUndo: true };
+    undoPages.mockResolvedValue({ ...docs.a, canUndo: false, canRedo: true });
+    await start(); await open("a");
+    await userEvent.keyboard("{Control>}z{/Control}"); await flush();
+    await userEvent.keyboard("{Control>}w{/Control}"); await screen.findByRole("button", { name: t("save.cancel") });
+    await closeRequest();
+    expect(updateCloseRefused).not.toHaveBeenCalled();
+    await ask(); await closeRequest();
+    expect(updateCloseRefused).toHaveBeenCalledOnce();
+    expect(destroyWindow).not.toHaveBeenCalled();
+  });
+
+  it("süren kayıt beklenir: ret yok, kayıt bitince kapanır", async () => {
+    let done!: (value: Awaited<ReturnType<typeof saveDocument>>) => void;
+    saveDocument.mockImplementationOnce(() => new Promise((r) => { done = r; }));
+    await start(); await open("a");
+    vi.mocked(pickSave).mockResolvedValueOnce("D:/Out/a.pdf");
+    await userEvent.click(screen.getByRole("button", { name: t("file.saveAs") })); await flush();
+    expect(saveDocument).toHaveBeenCalledOnce();
+    await ask(); await closeRequest();
+    expect(windowClosing).toHaveBeenCalledOnce();
+    expect(destroyWindow).not.toHaveBeenCalled();
+    expect(updateCloseRefused).not.toHaveBeenCalled();
+    await act(async () => { done({ doc: docs.a, historyCleared: false, warnings: [], redactionVerified: false }); }); await flush();
+    expect(closeWindow).toHaveBeenCalledTimes(2); // güncelleme isteği + kayıt bitince yeniden
+  });
+});
+
+describe("güncelleme izni ve sürüm notları", () => {
+  const asking: Settings = { ...DEFAULT_SETTINGS, updateConsent: null };
+  const card = () => screen.queryByRole("alertdialog", { name: t("update.consentTitle") });
+  const panel = () => document.querySelector(".un-panel");
+  // Kurtarma listesi iki çizim karesinden sonra istenir.
+  const start = async (settings: Settings) => { render(<App initialSettings={settings} />); await act(async () => { await vi.advanceTimersByTimeAsync(100); }); await flush(); };
+  const answer = async (name: "Hayır" | "Denetle") => { await userEvent.click(within(card()!).getByRole("button", { name })); await flush(); };
+  beforeEach(() => { updateTakeNotes.mockReset().mockResolvedValue(null); updateNotesShown.mockClear(); updateCloseBegin.mockClear(); updateCloseBegin.mockResolvedValue(true); updateCloseRefused.mockClear(); });
+
+  it("kart kurtarma listesi bilinmeden çıkmaz", async () => {
+    let listed!: (rows: []) => void;
+    recoveryList.mockReturnValue(new Promise((r) => { listed = r; }));
+    await start(asking);
+    expect(card()).toBeNull();
+    await act(async () => listed([])); await flush();
+    expect(card()).not.toBeNull();
+  });
+
+  it("kurtarma kartı varken bekler", async () => {
+    recoveryList.mockResolvedValue([{ kind: "pdf", id: "r", fileName: "r.pdf", folder: "D:\\x", original: "D:\\x\\r.pdf", editedAt: 0, encrypted: false, broken: false }]);
+    await start(asking);
+    expect(card()).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: t("recovery.later") })); await flush();
+    expect(card()).not.toBeNull();
+  });
+
+  it.each([["Hayır", false], ["Denetle", true]] as const)("%s yalnız updateConsent yazar", async (name, value) => {
+    await start(asking);
+    await answer(name);
+    expect(updateSettings).toHaveBeenCalledExactlyOnceWith({ updateConsent: value });
+    expect(card()).toBeNull();
+  });
+
+  it("Escape bu çalıştırmada gizler, hiçbir şey yazmaz", async () => {
+    await start(asking);
+    await userEvent.keyboard("{Escape}"); await flush();
+    expect(card()).toBeNull();
+    expect(updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("ikinci pencerede ne kart ne notlar", async () => {
+    windowLabel = "w2";
+    updateTakeNotes.mockResolvedValue("1.0.6");
+    await start(asking);
+    expect(card()).toBeNull();
+    expect(updateTakeNotes).not.toHaveBeenCalled();
+  });
+
+  it("kart açıkken gelen dosya yanıttan sonra açılır", async () => {
+    await start(asking);
+    await open("a");
+    expect(document.querySelector('[role="tab"][data-tip="a.pdf"]')).toBeNull();
+    await answer("Hayır");
+    await waitFor(() => expect(screen.getByRole("tab", { name: "a.pdf" })).toBeInTheDocument());
+  });
+
+  it("açılıştaki dosya kartın arkasında açılır, kaybolmaz", async () => {
+    takeStartupDocument.mockResolvedValue({ path: "a.pdf", fileName: "a.pdf", doc: docs.a, error: null });
+    await start(asking);
+    await answer("Hayır");
+    expect(screen.getByRole("tab", { name: "a.pdf" })).toBeInTheDocument();
+  });
+
+  it.each(["answer", "later"])("notlar izin kartı geçilince (%s) bir kez çıkar", async (how) => {
+    updateTakeNotes.mockResolvedValue("1.0.6");
+    await start(asking);
+    expect(updateTakeNotes).not.toHaveBeenCalled();
+    expect(updateNotesShown).not.toHaveBeenCalled();
+    if (how === "answer") await answer("Hayır"); else { await userEvent.keyboard("{Escape}"); await flush(); }
+    expect(panel()).not.toBeNull();
+    expect(updateTakeNotes).toHaveBeenCalledOnce();
+    expect(updateNotesShown).toHaveBeenCalledOnce();
+  });
+
+  it("Ayarlar açılınca notlar kalıcı kapanır", async () => {
+    updateTakeNotes.mockResolvedValue("1.0.6");
+    await start(DEFAULT_SETTINGS);
+    expect(panel()).not.toBeNull();
+    const gear = screen.getByRole("button", { name: t("settings.open") });
+    await userEvent.click(gear); await flush();
+    expect(panel()).toBeNull();
+    await userEvent.click(gear); await flush();
+    expect(panel()).toBeNull();
+  });
+
+  it("küçük resim düğmesi notları kapatır ve küçük resimleri gösterir; sayfa bilgisi ve özellikler de kapatır", async () => {
+    updateTakeNotes.mockResolvedValue("1.0.6");
+    await start(DEFAULT_SETTINGS);
+    await open("a");
+    expect(panel()).not.toBeNull(); // varsayılan küçük resim paneli notları kapatmaz
+    const thumbs = screen.getByRole("button", { name: t("rail.thumbs") });
+    await userEvent.click(thumbs); await flush();
+    expect(panel()).toBeNull();
+    expect(thumbs).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("belge özellikleri açılınca notlar kapanır", async () => {
+    updateTakeNotes.mockResolvedValue("1.0.6");
+    await start(DEFAULT_SETTINGS);
+    await open("a");
+    fireEvent.keyDown(window, { key: "Enter", altKey: true }); await flush();
+    expect(panel()).toBeNull();
+  });
+
+  it("izin kartı güncelleme için kapanışı engellemez", async () => {
+    await start(asking);
+    await act(async () => updateCloseHandler(7)); await flush();
+    expect(closeWindow).toHaveBeenCalledOnce();
+    await act(async () => closeHandler({ preventDefault() {} })); await flush();
+    expect(destroyWindow).toHaveBeenCalledOnce();
+    expect(updateCloseRefused).not.toHaveBeenCalled();
+    expect(updateSettings).not.toHaveBeenCalled();
   });
 });

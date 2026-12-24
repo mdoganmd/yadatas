@@ -10,7 +10,7 @@
 
 [**Son sürümü indir (Releases)**](https://github.com/mdoganmd/yadatas/releases/latest) — Windows 10/11, 64 bit.
 
-Kurulum dosyası (`Yadatas_..._x64-setup.exe`) imzasızdır; Windows SmartScreen uyarı verirse **Ek bilgi → Yine de çalıştır** deyin. Bilgisayarınızda WebView2 yoksa kurulum onu da kurar.
+Kurulum dosyası (`Yadatas_..._x64-setup.exe`) imzasızdır; Windows SmartScreen uyarı verirse **Ek bilgi → Yine de çalıştır** deyin. Bilgisayarınızda WebView2 yoksa kurulum onu da kurar. İzin verirseniz Yadataş yeni sürümleri kendisi bildirir; siz isterseniz indirip kurar.
 
 ## Neler yapar
 
@@ -19,7 +19,7 @@ Kurulum dosyası (`Yadatas_..._x64-setup.exe`) imzasızdır; Windows SmartScreen
 - **Sayfa ve dosya işleri:** sayfa düzenleme, birleştirme, bölme, sıkıştırma, parola ve izinler, filigran, sayfa numarası, üst/alt bilgi.
 - **OCR:** taranmış sayfaları aranabilir yapar (Windows'un kendi tanıyıcısıyla).
 - **Tarama:** telefon fotoğraflarından, köşeleri bulunmuş ve düzeltilmiş sayfalarla tek PDF.
-- **Dönüştürücü:** Office → PDF (Word, Excel, PowerPoint; bilgisayarda Microsoft Office kuruluysa), UDF → PDF, görsel → PDF, PDF → görsel (PNG, JPEG, TIFF), PDF → Word, PDF → metin, PDF ↔ Markdown.
+- **Dönüştürme:** Office → PDF (Word, Excel, PowerPoint; bilgisayarda Microsoft Office kuruluysa), UDF → PDF, görsel → PDF, PDF → görsel (PNG, JPEG, TIFF), PDF → Word, PDF → metin, PDF ↔ Markdown.
 - **UYAP UDF:** UDF belgelerini salt okunur olarak görüntüler ve e-imza bilgisini gösterir.
 - **Markdown:** `.md` dosyalarını okur, yan yana önizlemeyle düzenler ve kaydeder.
 
@@ -37,7 +37,9 @@ Kurulum dosyası (`Yadatas_..._x64-setup.exe`) imzasızdır; Windows SmartScreen
 
 ## Gizlilik
 
-Yadataş belgelerinizi hiçbir yere göndermez ve kendisi bağlantı kurmaz. Ekranı çizen Windows bileşeni (Microsoft WebView2) Microsoft'a kendiliğinden bağlanabilir. Markdown'daki web resimleri yüklenmez. Bir PDF'teki web bağlantısına tıklarsanız adres varsayılan tarayıcınızda açılır; bunu Ayarlar'dan kapatabilirsiniz. OCR ve Office → PDF de bilgisayarınızdaki Windows ve Office bileşenleriyle çalışır.
+Belgeleriniz ve dosya adlarınız hiçbir yere gönderilmez. İzin verirseniz Yadataş yalnız yeni sürüm olup olmadığına bakar (günde en çok bir kez; bağlanamazsa sonraki açılışta yeniden dener) ve siz isterseniz indirir. Bunun için GitHub'a ve GitHub'ın dosya sunucularına bağlanır; bu sunucular internet adresinizi (IP) görür. Windows da sertifika denetimi için kendiliğinden başka sunuculara bağlanabilir. Arayüzü çizen Windows bileşeni (Microsoft WebView2) de bu izinden bağımsız olarak Microsoft'a kendiliğinden bağlanabilir; bunu Yadataş başlatmaz. İzin vermezseniz Yadataş, siz "Şimdi denetle" ya da "Güncelle" düğmesine basmadıkça hiçbir yere bağlanmaz. İzni Ayarlar'dan değiştirebilirsiniz.
+
+Markdown'daki web resimleri yüklenmez. Bir PDF'teki web bağlantısına tıklarsanız adres varsayılan tarayıcınızda açılır; bunu Ayarlar'dan kapatabilirsiniz. OCR ve Office → PDF de bilgisayarınızdaki Windows ve Office bileşenleriyle çalışır.
 
 ## Gereksinimler
 

@@ -10,7 +10,7 @@
 
 [**Download the latest release**](https://github.com/mdoganmd/yadatas/releases/latest) — Windows 10/11, 64-bit.
 
-The installer (`Yadatas_..._x64-setup.exe`) is unsigned. If Windows SmartScreen warns you, choose **More info → Run anyway**. The installer also installs WebView2 if it is missing.
+The installer (`Yadatas_..._x64-setup.exe`) is unsigned. If Windows SmartScreen warns you, choose **More info → Run anyway**. The installer also installs WebView2 if it is missing. If you allow it, Yadataş tells you about new versions itself, and downloads and installs them if you choose.
 
 ## What it does
 
@@ -19,7 +19,7 @@ The installer (`Yadatas_..._x64-setup.exe`) is unsigned. If Windows SmartScreen 
 - **Pages and files:** page editing, merge, split, compression, password and permissions, watermark, page numbers, header/footer.
 - **OCR:** makes scanned pages searchable (using Windows' built-in recognizer).
 - **Scan:** turns phone photos into one PDF, with detected and straightened page corners.
-- **Converter:** Office → PDF (Word, Excel, PowerPoint; needs Microsoft Office installed), UDF → PDF, image → PDF, PDF → image (PNG, JPEG, TIFF), PDF → Word, PDF → text, PDF ↔ Markdown.
+- **Convert:** Office → PDF (Word, Excel, PowerPoint; needs Microsoft Office installed), UDF → PDF, image → PDF, PDF → image (PNG, JPEG, TIFF), PDF → Word, PDF → text, PDF ↔ Markdown.
 - **UYAP UDF:** shows UDF documents read-only and displays their e-signature info.
 - **Markdown:** reads `.md` files, edits them with a side-by-side preview, and saves them.
 
@@ -39,7 +39,9 @@ The installer (`Yadatas_..._x64-setup.exe`) is unsigned. If Windows SmartScreen 
 
 ## Privacy
 
-Yadataş never sends your documents anywhere and makes no connections of its own. The Windows component that draws the interface (Microsoft WebView2) may connect to Microsoft on its own. Web images in Markdown are not loaded. If you click a web link in a PDF, the address opens in your default browser; you can turn this off in Settings. OCR and Office → PDF also use the Windows and Office components already on your computer.
+Your documents and file names are never sent anywhere. If you allow it, Yadataş only checks whether there is a new version (at most once a day; if it cannot connect, it tries again at the next start) and downloads it if you choose. To do this it connects to GitHub and GitHub's file servers, which see your internet (IP) address. Windows may also contact other servers on its own to check certificates. The Windows component that draws the interface (Microsoft WebView2) may also contact Microsoft on its own, regardless of this choice; Yadataş does not start those connections. If you do not allow it, Yadataş connects nowhere unless you press "Check now" or "Update". You can change this in Settings.
+
+Web images in Markdown are not loaded. If you click a web link in a PDF, the address opens in your default browser; you can turn this off in Settings. OCR and Office → PDF also use the Windows and Office components already on your computer.
 
 ## Requirements
 

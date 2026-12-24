@@ -6,10 +6,12 @@ import brandMark from "../assets/brand/yadatas-isaret.svg";
 import { setLang } from "../i18n";
 const dialogOpen = vi.fn();
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: (...a: unknown[]) => dialogOpen(...a) }));
+const updateCheckNow = vi.fn();
 const listSignatures = vi.fn(), deleteSignature = vi.fn(), renameSignature = vi.fn();
 vi.mock("../api/core", async (orig) => ({
   ...(await orig<typeof import("../api/core")>()),
   listSignatures: () => listSignatures(),
+  updateCheckNow: () => updateCheckNow(),
   deleteSignature: (...a: unknown[]) => deleteSignature(...a),
   renameSignature: (...a: unknown[]) => renameSignature(...a),
 }));
@@ -23,6 +25,18 @@ const panel = (over: Partial<Parameters<typeof SettingsPanel>[0]> = {}) => {
 };
 
 describe("SettingsPanel", () => {
+  it("update switch writes consent; Check now reports every outcome", async () => {
+    const p = panel();
+    const sw = screen.getByRole("switch", { name: "Yeni sürümleri denetle" });
+    expect(sw).toHaveAttribute("aria-checked", "false");
+    await userEvent.click(sw);
+    expect(p.onChange).toHaveBeenCalledWith({ updateConsent: true });
+    for (const [result, text] of [[{ result: "current" }, "Güncel sürümdesiniz."], [{ result: "available", version: "1.1.0" }, "Yeni sürüm var: 1.1.0"], [{ result: "unreachable" }, "Bağlanılamadı."]] as const) {
+      updateCheckNow.mockResolvedValueOnce(result);
+      await userEvent.click(screen.getByRole("button", { name: "Şimdi denetle" }));
+      expect(screen.getByText(text)).toBeInTheDocument();
+    }
+  });
   it("shows automatic recovery even when external links are hidden", async () => {
     const p = panel();
     expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Görünüm", "Kitap modu", "Gizlilik", "Saklanan imzalar", "Çıktı", "Belge", "Hakkında"]);
@@ -113,8 +127,8 @@ describe("SettingsPanel", () => {
     expect(await screen.findByRole("button", { name: "Temizle" })).toBeInTheDocument(); expect(screen.queryByText("Temizlendi")).toBeNull();
   });
   it.each([
-    ["tr", "Hakkında", "Sürüm 1.2.3 · AGPL-3.0", "Belgeleriniz bilgisayarınızdan çıkmaz."],
-    ["en", "About", "Version 1.2.3 · AGPL-3.0", "Your documents never leave your computer."],
+    ["tr", "Hakkında", "Sürüm 1.2.3 · AGPL-3.0", "İzin verirseniz yalnız yeni sürüm olup olmadığına bakar ve siz isterseniz indirir; belgeleriniz hiçbir yere gönderilmez."],
+    ["en", "About", "Version 1.2.3 · AGPL-3.0", "If you allow it, it only checks whether there is a new version and downloads it if you choose; your documents are never sent anywhere."],
   ] as const)("shows the brand and version details in About (%s)", async (lang, heading, version, privacy) => {
     setLang(lang);
     await act(async () => { panel({ version: "1.2.3" }); });

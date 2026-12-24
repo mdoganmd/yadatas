@@ -79,6 +79,12 @@ pub struct Settings {
     pub markdown: Option<MarkdownPrefs>,
     pub book_cover_alone: bool,
     pub book_gap: BookGap,
+    /// Güncelleme denetimi izni; yok = henüz sorulmadı.
+    pub update_consent: Option<bool>,
+    /// Aşağıdaki üçünü yalnız Rust yazar (yamada yoklar).
+    pub update_last_check: Option<u64>,
+    pub update_found: Option<String>,
+    pub last_run_version: Option<String>,
 }
 
 /// Dönüştürücüdeki Markdown seçimlerinin son hali; değerleri arayüz doğrular, bozuk değer varsayılana düşer.
@@ -116,6 +122,7 @@ pub struct SettingsPatch {
     pub markdown: Option<MarkdownPrefs>,
     pub book_cover_alone: Option<bool>,
     pub book_gap: Option<BookGap>,
+    pub update_consent: Option<bool>,
 }
 
 // Gönderilmeyen alan korunur; açıkça gönderilen null değeri temizler.
@@ -157,6 +164,10 @@ impl SettingsPatch {
             },
             book_cover_alone: self.book_cover_alone.unwrap_or(current.book_cover_alone),
             book_gap: self.book_gap.unwrap_or(current.book_gap),
+            update_consent: self.update_consent.or(current.update_consent),
+            update_last_check: current.update_last_check,
+            update_found: current.update_found.clone(),
+            last_run_version: current.last_run_version.clone(),
         }
     }
 }
@@ -180,6 +191,10 @@ impl Default for Settings {
             markdown: None,
             book_cover_alone: true,
             book_gap: BookGap::Joined,
+            update_consent: None,
+            update_last_check: None,
+            update_found: None,
+            last_run_version: None,
         }
     }
 }
@@ -441,6 +456,11 @@ impl Store {
             field(&m, "printColor", &mut settings.print_color);
             field(&m, "bookCoverAlone", &mut settings.book_cover_alone);
             field(&m, "bookGap", &mut settings.book_gap);
+            field(&m, "updateConsent", &mut settings.update_consent);
+            field(&m, "updateLastCheck", &mut settings.update_last_check);
+            field(&m, "updateFound", &mut settings.update_found);
+            settings.update_found.take_if(|v| crate::update::version(v).is_none());
+            field(&m, "lastRunVersion", &mut settings.last_run_version);
             // Dört alan ayrı okunur: biri bozuksa yalnız o varsayılana düşer.
             if let Some(serde_json::Value::Object(md)) = m.get("markdown") {
                 let mut p = MarkdownPrefs::default();
@@ -641,6 +661,19 @@ impl Store {
         self.write_settings(&merged)?;
         *cur = merged.clone();
         Ok(merged)
+    }
+
+    /// Rust'ın kendi yazdığı alanlar için; değişiklik yoksa dosyaya dokunmaz.
+    pub fn record(&self, change: impl FnOnce(&mut Settings)) -> std::io::Result<()> {
+        let mut cur = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next = cur.clone();
+        change(&mut next);
+        next.update_found.take_if(|v| crate::update::version(v).is_none());
+        if next != *cur {
+            self.write_settings(&next)?;
+            *cur = next;
+        }
+        Ok(())
     }
 
     fn write_settings(&self, settings: &Settings) -> std::io::Result<()> {
@@ -1202,6 +1235,26 @@ b", &"x".repeat(41)] {
         assert_eq!(Store::load(old).settings().markdown, None);
     }
 
+    #[test] fn update_fields_survive_reload_and_broken_ones_fall_back_alone() {
+        let d = dir("update-fields");
+        let want = Settings { update_consent: Some(false), update_last_check: Some(7), update_found: Some("1.2.0".into()), last_run_version: Some("1.1.0".into()), ..Settings::default() };
+        Store::load(d.clone()).set_settings(want.clone()).unwrap();
+        assert_eq!(Store::load(d.clone()).settings(), want);
+        fs::write(d.join("settings.json"), r#"{"updateConsent":"evet","updateLastCheck":-1,"updateFound":"https://kotu","lastRunVersion":"1.1.0","theme":"dark"}"#).unwrap();
+        let s = Store::load(d.clone()).settings();
+        assert_eq!(s, Settings { theme: Theme::Dark, last_run_version: Some("1.1.0".into()), ..Settings::default() });
+    }
+    #[test] fn patch_changes_only_consent_among_update_fields() {
+        let d = dir("update-patch");
+        let store = Store::load(d);
+        store.record(|s| { s.update_last_check = Some(5); s.update_found = Some("1.2.0".into()); s.last_run_version = Some("1.1.0".into()); }).unwrap();
+        let patch: SettingsPatch = serde_json::from_str(r#"{"updateConsent":true,"updateLastCheck":99,"updateFound":"9.9.9","lastRunVersion":"0.1.0"}"#).unwrap();
+        let s = store.update(patch).unwrap();
+        assert_eq!((s.update_consent, s.update_last_check, s.update_found.as_deref(), s.last_run_version.as_deref()), (Some(true), Some(5), Some("1.2.0"), Some("1.1.0")));
+        assert_eq!(store.update(SettingsPatch::default()).unwrap().update_consent, Some(true));
+        store.record(|s| s.update_found = Some("1.2.0-uzun".into())).unwrap();
+        assert_eq!(store.settings().update_found, None);
+    }
     #[test] fn settings_survive_reload() {
         let d = dir("roundtrip");
         let want = Settings { theme: Theme::Dark, lang: Some(Lang::En), remember_history: false, open_links: false, ..Settings::default() };

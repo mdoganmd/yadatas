@@ -4,11 +4,14 @@ use crate::store::{Store, Theme};
 use crate::window_state::{self, WindowRect, WindowState};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 use tauri::async_runtime::{spawn, spawn_blocking, JoinHandle};
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow, Window};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow, Window};
 
 const MIN_WIDTH: u32 = 960;
 const MIN_HEIGHT: u32 = 700;
+/// `update-close` gönderilen pencere bu sürede ne kapanmaya başlar ne ret gönderirse bekleme düşer.
+const CLOSE_ANSWER_LIMIT: Duration = Duration::from_secs(10);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Phase {
     Opening,
@@ -22,6 +25,8 @@ struct WinState {
     normal: Option<WindowRect>,
     maximized: bool,
     previous_focus: Option<String>,
+    /// Süren iş var (yazdırma, OCR, dönüştürme, birleştirme/bölme/tarama): kurulum için kapatmaya başlanmaz.
+    busy: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -29,6 +34,25 @@ pub(crate) enum Route {
     Notify(String),
     Replace,
     Exit,
+    /// Güncelleme: bu pencereden kapanması istenir (etiket, soru sırası).
+    AskClose(String, u64),
+}
+
+/// "Güncelle" basışının sonucu.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Start {
+    Ask(String, u64),
+    /// Sıra zaten sürüyor: sorulan pencere öne gelir.
+    Front(String),
+    Busy,
+    Nothing,
+}
+
+/// Bekleyen kurulum: pencereler tek tek kapanınca kurucu başlar. Kurucunun baytları `update.rs`'te.
+struct Install {
+    /// "Güncelle"ye basılan pencere sona kalır.
+    last: String,
+    asked: Option<(String, u64)>,
 }
 
 pub(crate) struct WindowStates {
@@ -39,6 +63,8 @@ pub(crate) struct WindowStates {
     replacement: bool,
     cleaning: usize,
     exit_deferred: bool,
+    install: Option<Install>,
+    asks: u64,
 }
 
 #[derive(Default)]
@@ -54,6 +80,8 @@ impl Default for WindowStates {
             replacement: false,
             cleaning: 0,
             exit_deferred: false,
+            install: None,
+            asks: 0,
         }
     }
 }
@@ -65,6 +93,7 @@ impl WinState {
             normal: None,
             maximized: false,
             previous_focus: None,
+            busy: false,
         }
     }
 }
@@ -78,6 +107,7 @@ impl Windows {
         let mut state = self.lock();
         let label = format!("w{}", state.next);
         state.next += 1;
+        state.install = None;
         state.entries.insert(label.clone(), WinState::opening());
         label
     }
@@ -95,6 +125,10 @@ impl Windows {
         let pending = state.cleaning > 0 || state.replacement || state.has_live_windows();
         state.exit_deferred |= pending;
         pending
+    }
+
+    pub(crate) fn install_pending(&self) -> bool {
+        self.lock().install.is_some()
     }
 
     pub(crate) fn take_paths(&self, label: &str, pending: &PendingPaths) -> Vec<String> {
@@ -151,7 +185,12 @@ impl Windows {
                 let route = {
                     let mut state = self.windows.lock();
                     state.cleaning -= 1;
-                    state.route_waiting(self.pending).or_else(|| state.exit_if_idle())
+                    let waiting = state.route_waiting(self.pending);
+                    // Bekleyen dosya bir pencereye gidiyor: kurulum beklemez.
+                    if waiting.is_some() {
+                        state.install = None;
+                    }
+                    waiting.or_else(|| state.exit_if_idle()).or_else(|| state.next_ask())
                 };
                 if let Some(dispatch) = self.dispatch.take() {
                     dispatch(route);
@@ -183,12 +222,81 @@ impl WindowStates {
             .iter()
             .filter(|(_, entry)| entry.phase == Phase::Open)
             .map(|(label, _)| label)
-            .min_by_key(|label| {
-                label
-                    .strip_prefix('w')
-                    .and_then(|n| n.parse::<u64>().ok())
-                    .unwrap_or(1)
-            })
+            .min_by_key(|label| order(label))
+    }
+
+    fn alive(&self, label: &str) -> bool {
+        self.phase(label).is_some_and(|phase| phase != Phase::Gone)
+    }
+
+    /// Canlı bir pencerede iş sürerken, açılmakta olan ya da yedek pencere varken başlamaz.
+    pub(crate) fn begin_install(&mut self, last: &str) -> Start {
+        if let Some(install) = &self.install {
+            return install.asked.as_ref().map_or(Start::Nothing, |(label, _)| Start::Front(label.clone()));
+        }
+        if self.entries.values().any(|e| e.busy && e.phase != Phase::Gone) {
+            return Start::Busy;
+        }
+        if self.replacement || self.entries.values().any(|e| e.phase == Phase::Opening) {
+            return Start::Nothing;
+        }
+        self.install = Some(Install { last: last.to_owned(), asked: None });
+        match self.next_ask() {
+            Some(Route::AskClose(label, id)) => Start::Ask(label, id),
+            _ => Start::Nothing,
+        }
+    }
+
+    pub(crate) fn set_busy(&mut self, label: &str, busy: bool) {
+        if let Some(entry) = self.entries.get_mut(label) {
+            entry.busy = busy;
+        }
+    }
+
+    /// Geç gelen `update-close` elensin: yalnız bu sırayla sorulan pencere kapanmaya başlar.
+    fn is_asked(&self, label: &str, id: u64) -> bool {
+        self.install.as_ref().and_then(|i| i.asked.as_ref()).is_some_and(|(l, n)| l == label && *n == id)
+    }
+
+    /// Sorulan pencere yok olduysa sıradakini seçer.
+    fn next_ask(&mut self) -> Option<Route> {
+        let install = self.install.as_ref()?;
+        if install.asked.as_ref().is_some_and(|(label, _)| self.alive(label)) {
+            return None;
+        }
+        let target = self
+            .entries
+            .keys()
+            .filter(|label| self.alive(label) && **label != install.last)
+            .min_by_key(|label| order(label))
+            .cloned()
+            .or_else(|| self.alive(&install.last).then(|| install.last.clone()))?;
+        self.asks += 1;
+        let id = self.asks;
+        self.install.as_mut()?.asked = Some((target.clone(), id));
+        Some(Route::AskClose(target, id))
+    }
+
+    /// Sorulan pencere reddetti: bekleme düşer, durum `Ready` kalır.
+    fn close_refused(&mut self, label: &str) {
+        if self.install.as_ref().and_then(|i| i.asked.as_ref()).is_some_and(|(asked, _)| asked == label) {
+            self.install = None;
+        }
+    }
+
+    fn ask_timed_out(&mut self, label: &str, id: u64) {
+        if self.is_asked(label, id) && self.phase(label) == Some(Phase::Open) {
+            self.install = None;
+        }
+    }
+
+    /// Süreç bitebilir mi; bitiyorsa kurulum bekliyor muydu.
+    fn take_exit(&mut self) -> Option<bool> {
+        if self.cleaning > 0 || self.replacement || self.has_live_windows() {
+            return None;
+        }
+        self.exit_deferred = false;
+        Some(self.install.take().is_some())
     }
 
     pub(crate) fn focus(&mut self, label: &str) {
@@ -258,6 +366,7 @@ impl WindowStates {
     }
 
     fn enqueue(&mut self, path: String, pending: &PendingPaths) -> Option<Route> {
+        self.install = None;
         if let Some(target) = self.file_target() {
             pending.push(&target, path);
             Some(Route::Notify(target))
@@ -280,6 +389,7 @@ impl WindowStates {
             return None;
         }
         self.replacement = true;
+        self.install = None;
         Some(Route::Replace)
     }
 
@@ -324,6 +434,10 @@ impl WindowStates {
         pending.extend(&label, std::mem::take(&mut self.waiting));
         Some(Route::Notify(label))
     }
+}
+
+fn order(label: &str) -> u64 {
+    label.strip_prefix('w').and_then(|n| n.parse().ok()).unwrap_or(1)
 }
 
 fn work_area_index(source: Option<WindowRect>, areas: &[WindowRect]) -> Option<usize> {
@@ -507,7 +621,7 @@ pub(crate) fn activate(app: &AppHandle, label: &str) -> bool {
     true
 }
 
-pub(crate) fn bring_to_front(app: &AppHandle, label: &str) {
+pub(crate) fn bring_to_front<R: Runtime>(app: &AppHandle<R>, label: &str) {
     if let Some(window) = app.get_webview_window(label) {
         let _ = window.unminimize();
         let _ = window.show();
@@ -562,20 +676,65 @@ pub(crate) fn dispatch(app: &AppHandle, route: Option<Route>) {
                 }
             });
         }
-        Some(Route::Exit) => {
-            let handle = app.clone();
-            let _ = app.run_on_main_thread(move || {
-                let windows = handle.state::<Windows>();
-                let mut state = windows.lock();
-                if state.exit_if_idle().is_some() {
-                    state.exit_deferred = false;
-                    drop(state);
-                    handle.exit(0);
-                }
-            });
-        }
+        Some(Route::Exit) => exit_or_install(app),
+        Some(Route::AskClose(label, id)) => ask_close(app, label, id),
         None => {}
     }
+}
+
+/// Uygulamanın bittiği ve kurulumun başladığı tek yer: canlı pencere, temizlik ya da yedek pencere yokken.
+pub(crate) fn exit_or_install(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(install) = handle.state::<Windows>().lock().take_exit() else { return };
+        // Gerçek kurulum başlarsa eklenti süreci kendisi kapatır ve buraya dönülmez.
+        if !install || crate::update::install(&handle).is_ok() {
+            handle.exit(0);
+            return;
+        }
+        // Kurucu başlatılamadı: söylemek için pencere açılır.
+        let app = handle.clone();
+        spawn(async move {
+            if !matches!(spawn_window(app.clone(), None).await, Ok(Ok(_))) {
+                app.exit(0);
+            }
+        });
+    });
+}
+
+/// `begin_install` sonucunu pencerelere uygular.
+pub(crate) fn apply_start<R: Runtime>(app: &AppHandle<R>, start: Start) {
+    match start {
+        Start::Ask(label, id) => ask_close(app, label, id),
+        Start::Front(label) => bring_to_front(app, &label),
+        Start::Busy | Start::Nothing => {}
+    }
+}
+
+fn ask_close<R: Runtime>(app: &AppHandle<R>, label: String, id: u64) {
+    bring_to_front(app, &label);
+    let _ = app.emit_to(label.as_str(), "update-close", id);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(CLOSE_ANSWER_LIMIT);
+        app.state::<Windows>().lock().ask_timed_out(&label, id);
+    });
+}
+
+#[tauri::command]
+pub(crate) fn update_close_begin(window: Window, id: u64) -> bool {
+    window.state::<Windows>().lock().is_asked(window.label(), id)
+}
+
+#[tauri::command]
+pub(crate) fn window_busy(window: Window, busy: bool) {
+    window.state::<Windows>().lock().set_busy(window.label(), busy);
+}
+
+/// Süren iş ya da açık soru: bekleme düşer.
+#[tauri::command]
+pub(crate) fn update_close_refused(window: Window) {
+    window.state::<Windows>().lock().close_refused(window.label());
 }
 
 #[tauri::command]
@@ -615,6 +774,8 @@ pub(crate) fn window_open(window: Window) {
     let windows = app.state::<Windows>();
     let route = {
         let mut state = windows.lock();
+        // Kapanış sürdürülmedi.
+        state.install = None;
         if state.phase(window.label()) != Some(Phase::Closing) {
             return;
         }
@@ -1006,5 +1167,198 @@ mod tests {
             assert!(locked_during_write);
         });
         assert_eq!(Store::load(dir).window_state(), Some(last));
+    }
+
+    /// "main" ve istenen kadar ek pencere, hepsi açık.
+    fn opened(extra: usize) -> (Windows, PendingPaths) {
+        let windows = Windows::default();
+        for _ in 0..extra {
+            windows.next_label();
+        }
+        let mut state = windows.lock();
+        for label in std::iter::once("main".to_owned()).chain((0..extra).map(|i| format!("w{}", i + 2))) {
+            state.open(&label);
+        }
+        drop(state);
+        (windows, PendingPaths::new())
+    }
+
+    fn begin(windows: &Windows, last: &str) -> Start {
+        windows.lock().begin_install(last)
+    }
+
+    fn close(windows: &Windows, pending: &PendingPaths, label: &str) -> Option<Route> {
+        assert!(windows.destroyed(label, pending, |_| {}));
+        let mut routed = None;
+        windows.finish_destroyed(pending, || {}, |route| routed = route);
+        routed
+    }
+
+    fn asked(route: Option<Route>) -> (String, u64) {
+        match route {
+            Some(Route::AskClose(label, id)) => (label, id),
+            other => panic!("soru bekleniyordu: {other:?}"),
+        }
+    }
+
+    fn first(start: Start) -> (String, u64) {
+        match start {
+            Start::Ask(label, id) => (label, id),
+            other => panic!("soru bekleniyordu: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn windows_are_asked_one_by_one_and_the_pressing_one_is_last() {
+        let (windows, pending) = opened(2);
+        assert_eq!(first(begin(&windows, "main")).0, "w2");
+        // İkinci basış yeni soru üretmez, sorulan pencereyi öne getirir.
+        assert_eq!(begin(&windows, "w3"), Start::Front("w2".into()));
+        assert_eq!(asked(close(&windows, &pending, "w2")).0, "w3");
+        assert_eq!(asked(close(&windows, &pending, "w3")).0, "main");
+        assert_eq!(windows.lock().take_exit(), None);
+        assert_eq!(close(&windows, &pending, "main"), None);
+        assert_eq!(windows.lock().take_exit(), Some(true));
+    }
+
+    #[test]
+    fn pressing_window_closed_early_lets_the_others_finish() {
+        let (windows, pending) = opened(1);
+        assert_eq!(first(begin(&windows, "main")).0, "w2");
+        assert_eq!(close(&windows, &pending, "main"), None);
+        assert_eq!(close(&windows, &pending, "w2"), None);
+        assert_eq!(windows.lock().take_exit(), Some(true));
+    }
+
+    #[test]
+    fn install_waits_for_cleanup_in_both_exit_orders() {
+        // Temizlik ExitRequested'ten sonra biter.
+        let (windows, pending) = opened(0);
+        begin(&windows, "main");
+        assert!(windows.destroyed("main", &pending, |_| {}));
+        assert!(windows.defer_exit());
+        assert_eq!(windows.lock().take_exit(), None);
+        let mut routed = None;
+        windows.finish_destroyed(&pending, || {}, |route| routed = route);
+        assert_eq!(routed, Some(Route::Exit));
+        assert_eq!(windows.lock().take_exit(), Some(true));
+        // Temizlik ExitRequested'ten önce biter.
+        let (windows, pending) = opened(0);
+        begin(&windows, "main");
+        assert_eq!(close(&windows, &pending, "main"), None);
+        assert!(!windows.defer_exit());
+        assert!(windows.install_pending());
+        assert_eq!(windows.lock().take_exit(), Some(true));
+    }
+
+    #[test]
+    fn does_not_start_while_a_window_is_opening_or_being_replaced() {
+        let (windows, _) = opened(0);
+        windows.next_label();
+        assert_eq!(begin(&windows, "main"), Start::Nothing);
+        assert!(!windows.install_pending());
+        let (windows, _) = opened(0);
+        windows.lock().replacement = true;
+        assert_eq!(begin(&windows, "main"), Start::Nothing);
+        assert!(!windows.install_pending());
+    }
+
+    #[test]
+    fn new_window_new_file_replacement_or_refusal_drops_the_wait() {
+        let drops: [fn(&Windows, &PendingPaths); 4] = [
+            |w, _| {
+                w.next_label();
+            },
+            |w, p| {
+                w.lock().enqueue("a.pdf".into(), p);
+            },
+            |w, p| {
+                let mut state = w.lock();
+                state.entries.clear();
+                state.waiting.push("a.pdf".into());
+                assert_eq!(state.route_waiting(p), Some(Route::Replace));
+            },
+            |w, _| w.lock().close_refused("main"),
+        ];
+        for drop_wait in drops {
+            let (windows, pending) = opened(0);
+            begin(&windows, "main");
+            drop_wait(&windows, &pending);
+            assert!(!windows.install_pending());
+        }
+        let (windows, _) = opened(1);
+        begin(&windows, "main");
+        // Sorulmayan pencerenin reddi beklemeye dokunmaz.
+        windows.lock().close_refused("main");
+        assert!(windows.install_pending());
+    }
+
+    #[test]
+    fn any_busy_window_refuses_and_the_flag_dies_with_it() {
+        let (windows, pending) = opened(1);
+        windows.lock().set_busy("w2", true);
+        assert_eq!(begin(&windows, "main"), Start::Busy);
+        assert!(!windows.install_pending());
+        windows.lock().set_busy("w2", false);
+        assert_eq!(first(begin(&windows, "main")).0, "w2");
+        // İşi olan pencere yok olunca bayrağı da gider.
+        windows.lock().close_refused("w2");
+        windows.lock().set_busy("w2", true);
+        assert_eq!(close(&windows, &pending, "w2"), None);
+        assert_eq!(first(begin(&windows, "main")).0, "main");
+    }
+
+    #[test]
+    fn only_the_asked_window_with_the_current_id_may_begin_closing() {
+        let (windows, _) = opened(1);
+        let (label, id) = first(begin(&windows, "main"));
+        assert!(windows.lock().is_asked(&label, id));
+        assert!(!windows.lock().is_asked("main", id));
+        windows.lock().ask_timed_out(&label, id);
+        assert!(!windows.lock().is_asked(&label, id));
+        // Yeni sıranın kimliği farklıdır: eski olay geçmez.
+        let (again, next) = first(begin(&windows, "main"));
+        assert!(windows.lock().is_asked(&again, next) && !windows.lock().is_asked(&again, id));
+    }
+
+    #[test]
+    fn a_file_delivered_after_cleanup_drops_the_wait() {
+        let (windows, pending) = opened(1);
+        begin(&windows, "main");
+        windows.lock().waiting.push("a.pdf".into());
+        assert_eq!(close(&windows, &pending, "w2"), Some(Route::Notify("main".into())));
+        assert!(!windows.install_pending());
+    }
+
+    #[test]
+    fn silent_window_drops_the_wait_but_a_closing_one_does_not() {
+        let (windows, _) = opened(0);
+        let (label, id) = first(begin(&windows, "main"));
+        windows.lock().ask_timed_out(&label, id + 1);
+        assert!(windows.install_pending());
+        windows.lock().ask_timed_out(&label, id);
+        assert!(!windows.install_pending());
+        // Kapanmaya başladı (kayıt sorusu ya da süren kayıt): süre işlemez.
+        let (windows, pending) = opened(0);
+        let (label, id) = first(begin(&windows, "main"));
+        windows.lock().retire(&label, &pending);
+        windows.lock().ask_timed_out(&label, id);
+        assert!(windows.install_pending());
+    }
+
+    #[test]
+    fn file_arriving_while_closing_and_last_window_closed_by_hand_do_not_install() {
+        let (windows, pending) = opened(0);
+        begin(&windows, "main");
+        windows.lock().retire("main", &pending);
+        windows.lock().enqueue("a.pdf".into(), &pending);
+        assert_eq!(close(&windows, &pending, "main"), Some(Route::Replace));
+        assert!(!windows.install_pending());
+        let (windows, pending) = opened(0);
+        begin(&windows, "main");
+        windows.lock().close_refused("main");
+        assert_eq!(close(&windows, &pending, "main"), None);
+        assert!(!windows.defer_exit());
+        assert_eq!(windows.lock().take_exit(), Some(false));
     }
 }

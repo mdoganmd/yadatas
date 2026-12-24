@@ -2,13 +2,13 @@ import { type ReactNode, useEffect, useId, useLayoutEffect, useRef } from "react
 import { Icon, type IconName } from "../icons/Icon";
 
 export interface DialogAction { label: string; kind: "primary" | "secondary" | "danger"; initialFocus?: boolean; disabled?: boolean; onClick(): void }
-interface Props { title: ReactNode; /** Simge verilince başlık, simge ve soluk alt satırla `.rk-head` düzeninde çizilir. */ icon?: IconName; subtitle?: ReactNode; body?: string; children?: ReactNode; actions: DialogAction[]; onCancel(): void; className?: string; snapCenter?: boolean; /** Başlıkla aynı satırda küçük simge (`.dlg-head`). */ titleIcon?: IconName; /** Düğmelerin altında, kart genişliğinde alt bant. */ footer?: ReactNode }
+interface Props { title: ReactNode; /** Simge verilince başlık, simge ve soluk alt satırla `.rk-head` düzeninde çizilir. */ icon?: IconName; subtitle?: ReactNode; body?: string; children?: ReactNode; actions: DialogAction[]; onCancel(): void; className?: string; snapCenter?: boolean; /** Odak düğmede değil kutuda başlar: başıboş Enter/Boşluk yanıt sayılmaz. */ focusSelf?: boolean; /** Başlıkla aynı satırda küçük simge (`.dlg-head`). */ titleIcon?: IconName; /** Düğmelerin altında, kart genişliğinde alt bant. */ footer?: ReactNode }
 
 const KIND_CLASS = { primary: "primary", secondary: "sec", danger: "sec dng" } as const;
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
 /** Ortada, arka planı soluklaştıran uyarı kutusu: Escape iptal eder, odak kutuda kalır ve varsayılan olarak `primary` eylemde başlar. */
-export function Dialog({ title, icon, subtitle, body, children, actions, onCancel, className, snapCenter, titleIcon, footer }: Props) {
+export function Dialog({ title, icon, subtitle, body, children, actions, onCancel, className, snapCenter, titleIcon, footer, focusSelf }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const cancel = useRef(onCancel);
   cancel.current = onCancel;
@@ -36,7 +36,7 @@ export function Dialog({ title, icon, subtitle, body, children, actions, onCance
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     const initial = box.current?.querySelector<HTMLElement>("[data-initial-focus]");
-    (initial ?? box.current?.querySelector<HTMLElement>("[data-primary]:not(:disabled)") ?? box.current)?.focus();
+    (focusSelf ? box.current : initial ?? box.current?.querySelector<HTMLElement>("[data-primary]:not(:disabled)") ?? box.current)?.focus();
     // Pencere düzeyinde ve yakalama aşamasında: altta açık başka bir pencerenin (ör. sayfa düzenleme) Escape'inden önce çalışır.
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); cancel.current(); } };
     window.addEventListener("keydown", key, true);

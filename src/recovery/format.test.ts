@@ -7,6 +7,8 @@ describe("recovery formatting", () => {
     ["D:\\Belgeler\\Projeler", "Belgeler\\Projeler"],
     ["D:\\Proje", "D:\\Proje"],
     ["D:\\", "D:\\"],
+    ["\\\\sunucu\\paylasim\\Dosyalar", "paylasim\\Dosyalar"],
+    ["C:/Users/kullanici/Documents", "kullanici\\Documents"],
     ["", ""],
   ])("shortens folder %s to %s", (folder, expected) => {
     expect(recoveryFolder(folder)).toBe(expected);

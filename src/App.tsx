@@ -6,7 +6,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { flushSync } from "react-dom";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getVersion } from "@tauri-apps/api/app";
-import { applyDraft, cancelPrint, clearHistory, closeDocument, CoreError, DEFAULT_SETTINGS, documentProperties, drafts, erase, fileStatus, formInfo, getSettings, isMainWindow, newWindow, ocrLanguages, type OcrLanguages, recoveryDelete, recoveryDiscardOpen, recoveryList, recoveryOpen, reloadDocument, type DocInfo, type DraftOp, type DraftView, type ErrorCode, listRecent, mdOpen, openDocument, openExternal, type PageBitmap, type PageLink, type RecentDoc, type RecoveryItemDto, redoPages, type Settings, updateSettings, takePendingPaths, takeStartupDocument, undoPages, updatePosition, windowClosing, windowOpen } from "./api/core";
+import { applyDraft, cancelPrint, clearHistory, closeDocument, CoreError, DEFAULT_SETTINGS, documentProperties, drafts, erase, fileStatus, formInfo, getSettings, isMainWindow, newWindow, ocrLanguages, type OcrLanguages, recoveryDelete, recoveryDiscardOpen, recoveryList, recoveryOpen, reloadDocument, type DocInfo, type DraftOp, type DraftView, type ErrorCode, listRecent, mdOpen, openDocument, openExternal, type PageBitmap, type PageLink, type RecentDoc, type RecoveryItemDto, redoPages, type Settings, updateSettings, takePendingPaths, takeStartupDocument, undoPages, updatePosition, windowClosing, windowOpen, onUpdateClose, updateCloseBegin, updateCloseRefused, windowBusy } from "./api/core";
 import { RecoveryCard } from "./recovery/RecoveryCard";
 import { setLang, t, type MessageKey } from "./i18n";
 import { Home } from "./home/Home";
@@ -34,6 +34,8 @@ import { Dialog } from "./shell/Dialog";
 import { SignatureCard } from "./udf/SignatureCard";
 import type { ToolId } from "./shell/tools";
 import { TitleBar } from "./shell/TitleBar";
+import { ConsentCard } from "./update/ConsentCard";
+import { NotesPanel } from "./update/NotesPanel";
 import { useSnapCenter } from "./shell/useSnapCenter";
 import { pushJump, step } from "./tabs/history";
 import { activeTab, mdEditorStale, newMdName, openTargetId, TAB_SOFT_LIMIT, tabWithDoc, type HomeTool, type ViewPos } from "./tabs/tabs";
@@ -141,6 +143,10 @@ function WindowApp({ settings, setSettingsState }: {
   const fullscreenBusy = useRef(false);
   const app = useRef<HTMLDivElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [consentLater, setConsentLater] = useState(false); // Escape: bu çalıştırmada bir daha sorulmaz
+  const [recoveryListed, setRecoveryListed] = useState(false); // izin kartı kurtarma listesinden önce yanıp sönmesin
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [notesDismissed, setNotesDismissed] = useState(false);
   const [thumbsLive, setThumbsLive] = useState<number | null>(null); // sürükleme sırasındaki canlı genişlik; kaydedilmez
   const [propsMounted, setPropsMounted] = useState(false); // ilk açılıştan sonra bağlı kalır (kayarak kapanır)
   const [pageInfoOpen, setPageInfoOpen] = useState(false);
@@ -168,7 +174,7 @@ function WindowApp({ settings, setSettingsState }: {
       frame = requestAnimationFrame(() => {
         void recoveryList().then((rows) => {
           if (!gone && rows.length) updateRecoveryRows(rows);
-        }).catch(() => {});
+        }).catch(() => {}).finally(() => { if (!gone) setRecoveryListed(true); });
       });
     });
     return () => { gone = true; cancelAnimationFrame(first); cancelAnimationFrame(frame); };
@@ -193,7 +199,7 @@ function WindowApp({ settings, setSettingsState }: {
   const show = useCallback((text: string, fromDoc: boolean, o: NoticeOpts = {}) => {
     const kind = o.kind ?? "info";
     formCur.current = null; // başka bir uyarı görünen form uyarısının yerini alır; sıra o bitince sürer
-    setNoticeBox({ id: ++noticeId.current, text, kind, action: o.action, sticky: kind === "error" || !!o.sticky, fromDoc, sub: o.sub, closable: o.closable, alert: o.alert, lead: o.lead, onClose: o.onClose });
+    setNoticeBox({ id: ++noticeId.current, text, kind, action: o.action, sticky: kind === "error" || !!o.sticky, fromDoc, sub: o.sub, closable: o.closable, alert: o.alert, lead: o.lead, onClose: o.onClose, wrap: o.wrap });
   }, []);
   const setNotice = useCallback((text: string | null, opts?: NoticeOpts) => { if (text === null) setNoticeBox(null); else show(text, false, opts); }, [show]);
   const setDocNotice = useCallback((text: string | null, docId: number, opts?: NoticeOpts) => { if (docId !== activeDocId.current) return; if (text === null) setNoticeBox(null); else show(text, true, opts); }, [show]);
@@ -229,11 +235,10 @@ function WindowApp({ settings, setSettingsState }: {
     exitWaiting.current = true;
     if (writing() && !svRef.current.isPicking()) setNotice(t("notice.closingAfterSave"));
   }, [setNotice, writing]);
-  const toolBusy = (set: React.MutableRefObject<Set<number>>, id: number, b: boolean) => { if (b) set.current.add(id); else set.current.delete(id); reissueClose(); };
+  const toolBusy = (set: React.MutableRefObject<Set<number>>, id: number, b: boolean) => { if (b) set.current.add(id); else set.current.delete(id); syncBusy(); reissueClose(); };
   const mergeAdd = useRef<((paths: string[]) => void) | null>(null); // Birleştir penceresi açıkken bırakılan dosyalar oraya eklenir
   const splitAdd = useRef<((paths: string[]) => void) | null>(null); // Böl penceresi açıkken bırakılan dosya kaynak olur
   const convertAdd = useRef<((paths: string[]) => void) | null>(null);
-  const convertGate = useRef(false);
   const scanAddRef = useRef<((paths: string[]) => void) | null>(null); // Tara açıkken bırakılan fotoğraflar oraya eklenir
   const scanDirty = useRef(new Set<number>()); // kaydedilmemiş Tara taslağı olan sekmeler: kapatma önce sorar
   const pendingConvertDrops = useRef(new Map<number, string[]>());
@@ -384,7 +389,7 @@ function WindowApp({ settings, setSettingsState }: {
     setFit(null);
   }, [dispatch, get, pageInfoOpen, zoomLimit]);
   const viewerDoc = pageInfoRender?.base === doc ? pageInfoRender.view : doc;
-  const sidePanelOpen = settingsOpen || (propsOpen && !!doc) || pageInfoOn;
+  const sidePanelOpen = settingsOpen || (propsOpen && !!doc) || pageInfoOn || notesOpen;
   const pageDocId = doc?.docId;
   useLayoutEffect(() => {
     if (pageDocId === undefined) return;
@@ -410,6 +415,21 @@ function WindowApp({ settings, setSettingsState }: {
   });
   const ocrLocked = !!ocr.job && ocr.job.docId === doc?.docId; // OCR sürerken bu belgede düzenleme ve kaydetme kilitli
   ocrJobRef.current = ocr.job;
+  // Süren iş (yazdırma, OCR, dönüştürme, birleştirme/bölme/tarama) Rust'a bildirilir: herhangi bir pencerede varsa kurulum başlamaz.
+  const working = useCallback(() => printBusy.current !== null || !!ocrJobRef.current || convertGate.current || mergeBusy.current.size > 0, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const sentBusy = useRef<boolean | null>(null);
+  const syncBusy = useCallback(() => {
+    const busy = working();
+    if (busy === sentBusy.current) return;
+    sentBusy.current = busy;
+    // Gönderilemeyen değer Rust'ta asılı kalmasın: bir kez daha, o da olmazsa sonraki değişiklikte yeniden.
+    void windowBusy(busy).catch(() => { sentBusy.current = null; void windowBusy(working()).catch(() => {}); });
+  }, [working]);
+  const [convertGate] = useState(() => { // dönüştürücü ve toplu sıkıştırma yalnız bu kapıyı açıp kapatır
+    let on = false;
+    return { get current() { return on; }, set current(value: boolean) { on = value; syncBusy(); } };
+  });
+  useEffect(syncBusy, [!!ocr.job, syncBusy]); // eslint-disable-line react-hooks/exhaustive-deps
   const ocrStopRef = useRef(ocr.cancelAndWait);
   ocrStopRef.current = ocr.cancelAndWait;
   const [ocrLangs, setOcrLangs] = useState<OcrLanguages | null>(null);
@@ -1058,7 +1078,11 @@ function WindowApp({ settings, setSettingsState }: {
   const recoveryModal = recoveryOpenNow || (recoveryPassword && recoveryBusy);
   const saveOptionCard = tab?.id === saveOptionTarget?.tabId && doc?.docId === saveOptionTarget?.docId ? saveOptionTarget : null;
   const closeSaveOptionCard = () => setSaveOptionTarget(null);
-  const nonSaveDialogOpen = sigCard !== null || sigOpen || recoveryModal || reloadConfirm !== null || saveOptionCard !== null;
+  // Güncelleme izni: yalnız ilk pencerede, başka soru yokken. Kapanışı engellemez (yanıtsız kalırsa yeniden sorulur).
+  const consentPending = mainWindow && settings.updateConsent === null && !consentLater;
+  const consentShown = consentPending && recoveryListed && !recoveryRows.length && !sv.dialogOpen && !sigOpen && sigCard === null && !applyModal
+    && reloadConfirm === null && saveOptionCard === null && printTarget === null && result === null && !organizeOpen && !mergeOpen;
+  const nonSaveDialogOpen = sigCard !== null || sigOpen || recoveryModal || reloadConfirm !== null || saveOptionCard !== null || consentShown;
   const dialogOpen = sv.dialogOpen || nonSaveDialogOpen || applyModal;
   const nonSaveModalOpen = organizeOpen || mergeOpen || nonSaveDialogOpen || printTarget !== null || result !== null;
   const otherModalOpen = sv.dialogOpen || nonSaveModalOpen;
@@ -1270,6 +1294,28 @@ function WindowApp({ settings, setSettingsState }: {
     return () => { window.removeEventListener("mousedown", down); window.removeEventListener("mouseup", up); };
   }, [navStep, organizeOpen, mergeOpen, dialogOpen, printTarget, result]);
 
+  // Güncelleme sırası bu pencereden kapanmasını ister; aşağıdaki bugünkü kapatma yolu aynen işler.
+  const updateAsked = useRef(false);
+  useEffect(() => {
+    let off: (() => void) | undefined, gone = false;
+    try {
+      onUpdateClose((id) => void (async () => {
+        if (!(await updateCloseBegin(id))) return; // geç gelen istek: bu sıra artık yok
+        // Süren iş iptal edilmez: kapatmaya hiç başlanmaz.
+        if (working()) {
+          setNotice(t("update.busy"), { wrap: true });
+          await updateCloseRefused();
+          return;
+        }
+        updateAsked.current = true;
+        await getCurrentWindow().close();
+      })().catch(() => {}))
+        .then((u) => (gone ? u() : (off = u)))
+        .catch(() => {});
+    } catch { /* Tauri dışında (tarayıcıda) yok */ }
+    return () => { gone = true; off?.(); };
+  }, [setNotice, working]);
+
   // Pencere kapanmadan önce açık belgelerin kurtarma kopyaları silinir.
   useEffect(() => {
     let off: (() => void) | undefined, gone = false;
@@ -1277,8 +1323,11 @@ function WindowApp({ settings, setSettingsState }: {
       getCurrentWindow()
         .onCloseRequested((e) => {
           e.preventDefault();
+          const forUpdate = updateAsked.current;
+          updateAsked.current = false;
           if (isClosing() || closingAttempt.current || exitWaiting.current) return;
           if (!closeDeferred() && (svRef.current.dialogOpen || applyRequestRef.current || correctionWait.current || recoveryInFlight.current || reloadConfirm !== null || saveOptionCard !== null)) {
+            if (forUpdate) void updateCloseRefused().catch(() => {});
             if (closingPhase.current) {
               closingAttempt.current = true;
               void reopenWindow().finally(() => { closingAttempt.current = false; });
@@ -1646,7 +1695,7 @@ function WindowApp({ settings, setSettingsState }: {
       <div className="win">
         <TitleBar
           mdActive={mdTab}
-          modalOpen={printTarget !== null || result !== null || applyModal || recoveryModal || reloadConfirm !== null || saveOptionCard !== null}
+          modalOpen={printTarget !== null || result !== null || applyModal || recoveryModal || reloadConfirm !== null || saveOptionCard !== null || consentShown}
           tabs={tabViews}
           activeId={state.activeId}
           onActivate={(id) => { setNotice(null); dispatch({ type: "activate", tabId: id }); }}
@@ -1668,7 +1717,10 @@ function WindowApp({ settings, setSettingsState }: {
           onSaveAs={() => { if (tab) void sv.saveAs(tab.id); }}
           saveAsLabel={readOnly ? t("udf.saveAsPdf") : undefined}
           thumbsOpen={thumbsOn}
-          onToggleThumbs={() => tab && dispatch({ type: "panel", tabId: tab.id, panel: thumbsWanted ? "none" : "thumbs" })}
+          onToggleThumbs={() => {
+            if (notesOpen) setNotesDismissed(true); // küçük resimler notları kapatır; zaten istenmişse yalnız görünürler
+            if (tab && !(notesOpen && thumbsWanted)) dispatch({ type: "panel", tabId: tab.id, panel: thumbsWanted ? "none" : "thumbs" });
+          }}
           searchOpen={find.open}
           onToggleSearch={() => { setFind({ open: !find.open }); setFindFocus((n) => n + 1); }}
           viewDisabled={(!doc && !mdTab) || organizeOpen || mergeOpen || dialogOpen}
@@ -1746,6 +1798,7 @@ function WindowApp({ settings, setSettingsState }: {
           })}
           {printTarget && <Suspense fallback={null}><PrintDialog {...printTarget} printPrinter={settings.printPrinter} printColor={settings.printColor} onPreferenceChange={changeSettings} onClose={() => setPrintTarget(null)} onNotice={setNotice} onBusy={(b) => {
             printBusy.current = b ? printTarget.doc.docId : null;
+            syncBusy();
             if (!b && printExit.current && !cancelPending.current) { printExit.current = false; void getCurrentWindow().close(); }
           }} /></Suspense>}
           {result && (
@@ -1858,7 +1911,7 @@ function WindowApp({ settings, setSettingsState }: {
           )}
           {doc && <Thumbnails key={`t:${doc.docId}:${cacheGen}`} doc={viewerDoc ?? doc} page={page} hitPages={marked} onGoToPage={(n) => setJumpTo({ page: n, offsetFrac: 0 })} open={thumbsOn} ready={paintedDoc === doc.docId} width={thumbsW} onResize={setThumbsLive}
             onResizeEnd={(w) => { setThumbsLive(null); changeSettings({ thumbsWidth: w }); }} />}
-          <NoticeBar notice={noticeBox ?? externalNotice} hoverText={hover} onDismiss={dismissNotice} progress={ocr.job && ocr.job.tabId === tab?.id ? { done: ocr.job.done, total: ocr.job.total, onCancel: ocr.cancel } : null} />
+          <NoticeBar notice={noticeBox ?? externalNotice} hoverText={hover} onDismiss={dismissNotice} progress={ocr.job && ocr.job.tabId === tab?.id && noticeBox?.text !== t("update.busy") /* ilerleme uyarıyı örter; bu uyarı görünmeli */ ? { done: ocr.job.done, total: ocr.job.total, onCancel: ocr.cancel } : null} />
           {propsMounted && doc && tab && (
             <Suspense fallback={null}>
               <PropertiesPanel open={propsOn} doc={doc} path={tab.path ?? ""} onClose={() => setPropsOpen(false)} onError={(m) => setNotice(m, ERR)} />
@@ -1890,6 +1943,8 @@ function WindowApp({ settings, setSettingsState }: {
             </Suspense>
           )}
           <SettingsPanel open={settingsOpen} settings={settings} onChange={changeSettings} onClearHistory={clearRecent} onClose={() => setSettingsOpen(false)} version={version} showLinks onError={(m) => setNotice(m, ERR)} />
+          {mainWindow && <NotesPanel hold={consentPending || !recoveryListed || recoveryRows.length > 0}
+            closed={settingsOpen || (propsOpen && !!doc) || pageInfoOn || notesDismissed} onOpenChange={setNotesOpen} />}
           {saveOptionCard && tab && doc && <Suspense fallback={null}>
             {saveOptionCard.tool === "compress"
               ? <CompressCard doc={doc} pending={tab.saveOptions?.compress} onClose={closeSaveOptionCard}
@@ -1901,6 +1956,7 @@ function WindowApp({ settings, setSettingsState }: {
         {fullscreen && stripShown && (doc || mdTab) && <Suspense fallback={null}><FullscreenStrip fileName={tab!.fileName} page={page} pageCount={doc ? pageCount : undefined} pageLabel={pageLabel} onExit={() => void changeFullscreen(false)} /></Suspense>}
         {sv.dialog}
         {sigCard !== null && tab?.id === sigCard && doc?.udf && <SignatureCard udf={doc.udf} onClose={() => setSigCard(null)} />}
+        {consentShown && <ConsentCard onAnswer={(updateConsent) => changeSettings({ updateConsent })} onLater={() => setConsentLater(true)} />}
         {recoveryOpenNow && !sv.dialogOpen && !sigOpen && !applyModal && reloadConfirm === null && <RecoveryCard rows={recoveryRows} busy={recoveryBusy}
           onRecover={(row) => void recoverRow(row)} onDelete={(row) => void deleteRecoveryRow(row)}
           onLater={() => { if (!recoveryInFlight.current) updateRecoveryRows([]); }} />}

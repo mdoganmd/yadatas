@@ -333,6 +333,11 @@ export interface Settings {
   markdown: MarkdownPrefs | null;
   bookCoverAlone: boolean;
   bookGap: "joined" | "gap";
+  updateConsent: boolean | null; // null: henüz sorulmadı
+  // Son üçünü yalnız Rust yazar; yama bunları değiştiremez.
+  updateLastCheck: number | null;
+  updateFound: string | null;
+  lastRunVersion: string | null;
 }
 /** Dönüştürücüdeki Markdown seçimlerinin son hali; boş alan varsayılan demektir. */
 export interface MarkdownPrefs { paper?: string | null; margin?: string | null; size?: string | null; stripHeaders?: boolean | null }
@@ -354,6 +359,10 @@ export const DEFAULT_SETTINGS: Settings = {
   markdown: null,
   bookCoverAlone: true,
   bookGap: "joined",
+  updateConsent: null,
+  updateLastCheck: null,
+  updateFound: null,
+  lastRunVersion: null,
 };
 export interface Resume {
   page: number;
@@ -1039,3 +1048,25 @@ export const onScanProgress = (cb: (done: number, total: number) => void, jobId:
   getCurrentWebviewWindow().listen<{ jobId: number; done: number; total: number }>("scan-progress", ({ payload }) => {
     if (payload.jobId === jobId) cb(payload.done, payload.total);
   });
+
+export type UpdateState =
+  | { state: "idle" }
+  | { state: "available"; version: string }
+  | { state: "downloading"; version: string; got: number; total: number | null }
+  | { state: "ready"; version: string }
+  | { state: "failed"; kind: "network" | "verify" | "install" };
+export type UpdateCheck = { result: "current" } | { result: "available"; version: string } | { result: "unreachable" };
+export const onUpdateState = (cb: (state: UpdateState) => void): Promise<UnlistenFn> => listen<UpdateState>("update-state", (e) => cb(e.payload));
+export const updateState = () => call<UpdateState>("update_state");
+export const updateCheckNow = () => call<UpdateCheck>("update_check_now");
+/** `ready` iken bir pencerede iş sürüyorsa ya da pencere açılıyorsa kurulum başlamaz; öteki durumlarda hep `started: true`. */
+export const updateDownload = () => call<{ started: true } | { started: false; reason: "busy" | "opening" }>("update_download");
+export const updateCancel = () => call<void>("update_cancel");
+export const updateOpenRelease = () => call<void>("update_open_release");
+export const updateTakeNotes = () => call<string | null>("update_take_notes");
+export const updateNotesShown = () => call<void>("update_notes_shown");
+/** Kurulum için bu pencereden kapanması istenir; yalnız hedef pencereye gelir. */
+export const onUpdateClose = (cb: (id: number) => void): Promise<UnlistenFn> => getCurrentWebviewWindow().listen<number>("update-close", ({ payload }) => cb(payload));
+export const updateCloseBegin = (id: number) => call<boolean>("update_close_begin", { id });
+export const windowBusy = (busy: boolean) => call<void>("window_busy", { busy });
+export const updateCloseRefused = () => call<void>("update_close_refused");

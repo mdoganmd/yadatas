@@ -1,6 +1,6 @@
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useEffect, useId, useRef, useState } from "react";
-import { deleteSignature, listSignatures, ocrLanguages, type OcrLanguages, renameSignature, type Backdrop, type OutputMode, type SavedSignature, type LightSurface, type Settings, type ThemePref } from "../api/core";
+import { deleteSignature, listSignatures, ocrLanguages, type OcrLanguages, renameSignature, updateCheckNow, type UpdateCheck, type Backdrop, type OutputMode, type SavedSignature, type LightSurface, type Settings, type ThemePref } from "../api/core";
 import brandMark from "../assets/brand/yadatas-isaret.svg";
 import { t, type Lang, type MessageKey } from "../i18n";
 import { Icon } from "../icons/Icon";
@@ -82,6 +82,14 @@ export function SettingsPanel({ settings, onChange, onClearHistory, onClose, ver
     ocrLanguages().then((l) => { if (!gone) setOcrLangs(l); }, () => { if (!gone) setOcrLangs(null); });
     return () => { gone = true; };
   }, [open]);
+  // "Şimdi denetle" sonucu; panel kapanınca silinir.
+  const updateHint = useId();
+  const [checked, setChecked] = useState<UpdateCheck | "busy" | null>(null);
+  useEffect(() => { if (!open) setChecked(null); }, [open]);
+  const checkNow = () => {
+    setChecked("busy");
+    updateCheckNow().then(setChecked, () => setChecked({ result: "unreachable" }));
+  };
   const set = onChange;
   const lang = settings.lang ?? resolveLang(null, navigator.language);
   const license = t("settings.licenseValue");
@@ -143,6 +151,17 @@ export function SettingsPanel({ settings, onChange, onClearHistory, onClose, ver
               )}
               {clr === "done" && <span className="c-done" role="status"><Icon name="check" />{t("settings.cleared")}</span>}
             </div></div>
+          <div className="srow srow-inline srow-even">
+            <div className="st"><b>{t("update.setting")}</b><small id={updateHint}>{t("update.settingHint")}</small></div>
+            <Switch label={t("update.setting")} describedBy={updateHint} on={settings.updateConsent === true} onToggle={() => set({ updateConsent: settings.updateConsent !== true })} />
+          </div>
+          <div className="up-check">
+            <button type="button" className="sbtn" aria-disabled={checked === "busy" || undefined} onClick={() => { if (checked !== "busy") checkNow(); }}>{t("update.checkNow")}</button>
+            <span role="status">{checked === null || checked === "busy" ? null
+              : checked.result === "current" ? t("update.checkCurrent")
+              : checked.result === "available" ? t("update.checkAvailable", { version: checked.version })
+              : t("update.checkUnreachable")}</span>
+          </div>
         </section>
         <section className="grp">
           <div className="set-sig-grp-h"><h3 className="gh">{t("sigset.title")}</h3><span className="set-sig-cnt">{sigs?.length ?? 0}</span></div>
@@ -186,7 +205,7 @@ export function SettingsPanel({ settings, onChange, onClearHistory, onClose, ver
         </section>
         <section className="grp">
           <h3 className="gh">{t("settings.groupDocument")}</h3>
-          <div className="srow srow-inline srow-recovery">
+          <div className="srow srow-inline srow-even">
             <div className="st"><b>{t("settings.autoRecovery")}</b><small id={recoveryHint}>{t("settings.autoRecoveryHint")}</small></div>
             <Switch label={t("settings.autoRecovery")} describedBy={recoveryHint} on={settings.autoRecovery} onToggle={() => set({ autoRecovery: !settings.autoRecovery })} />
           </div>

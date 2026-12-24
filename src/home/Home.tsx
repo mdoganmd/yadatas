@@ -3,6 +3,7 @@ import type { RecentDoc } from "../api/core";
 import brandMark from "../assets/brand/yadatas-isaret.svg";
 import { t } from "../i18n";
 import { Icon } from "../icons/Icon";
+import { recoveryFolder } from "../recovery/format";
 
 export const RECENT_MAX = 5;
 
@@ -24,53 +25,50 @@ export function Home({ recent, onPick, onMerge, onSplit, onConvert, onScan, onCo
         <div className="home-brand">
           <img src={brandMark} alt="" draggable={false} />
           <h1 className="brand-name">{t("brand.name")}</h1>
-          <div className="home-brand-space" aria-hidden="true" />
         </div>
-        <div className={`hgrid${recent === null ? " solo" : ""}`}>
-          <div className="hl">
-            <div className="drop">
-              <span className="dico"><Icon name="upload" /></span>
-              <div className="dt">{t("viewer.dropHint")}</div>
-              <button type="button" className="btn primary" onClick={onPick}><Icon name="open" />{t("home.choose")}</button>
-            </div>
-            <div className="trow" role="group" aria-label={t("home.tools")}>
-              <button type="button" className="tpill" onClick={onMerge}><Icon name="merge" /><span>{t("home.merge")}</span></button>
-              <button type="button" className="tpill" onClick={onSplit}><Icon name="split" /><span>{t("home.split")}</span></button>
-              <button type="button" className="tpill" onClick={onConvert}><Icon name="convert" /><span>{t("convert.title")}</span></button>
-              <button type="button" className="tpill" onClick={onScan}><Icon name="scan" /><span>{t("scan.title")}</span></button>
-              <button type="button" className="tpill" onClick={onCompress}><Icon name="compress" /><span>{t("tools.compress")}</span></button>
-              <button type="button" className="tpill" onClick={onNewMarkdown}><Icon name="newMd" /><span>{t("home.newMd")}</span></button>
-            </div>
+        <div className="home-top">
+          <div className="drop">
+            <span className="dico"><Icon name="upload" /></span>
+            <div className="dt">{t("viewer.dropHint")}</div>
+            <button type="button" className="btn primary" onClick={onPick}><Icon name="open" />{t("home.choose")}</button>
           </div>
-          {recent && (
-            <div className="hr">
-              <div className="rhead">
-                <h2 className="lbl">{t("home.recent")}</h2>
-                {recent.length > 0 && (asking ? (
-                  <span className="c-ask">{t("settings.clearAsk")}
-                    <button type="button" className="sbtn" onClick={() => setAsking(false)}>{t("common.cancel")}</button>
-                    <button type="button" className="sbtn danger" onClick={() => void confirm()}>{t("common.delete")}</button>
-                  </span>
-                ) : (
-                  <button type="button" className="quiet" onClick={() => setAsking(true)}>{t("home.clear")}</button>
+          <div className="trow" role="group" aria-label={t("home.tools")}>
+            <button type="button" className="tpill" onClick={onMerge}><Icon name="merge" /><span>{t("home.merge")}</span></button>
+            <button type="button" className="tpill" onClick={onSplit}><Icon name="split" /><span>{t("home.split")}</span></button>
+            <button type="button" className="tpill" onClick={onCompress}><Icon name="compress" /><span>{t("tools.compress")}</span></button>
+            <button type="button" className="tpill" onClick={onConvert}><Icon name="convert" /><span>{t("convert.title")}</span></button>
+            <button type="button" className="tpill" onClick={onScan}><Icon name="scan" /><span>{t("scan.title")}</span></button>
+            <button type="button" className="tpill" onClick={onNewMarkdown}><Icon name="newMd" /><span>{t("home.newMd")}</span></button>
+          </div>
+        </div>
+        {recent && (
+          <div className="home-recent">
+            <div className="rhead">
+              <h2 className="lbl">{t("home.recent")}</h2>
+              {recent.length > 0 && (asking ? (
+                <span className="c-ask">{t("settings.clearAsk")}
+                  <button type="button" className="sbtn" onClick={() => setAsking(false)}>{t("common.cancel")}</button>
+                  <button type="button" className="sbtn danger" onClick={() => void confirm()}>{t("common.delete")}</button>
+                </span>
+              ) : (
+                <button type="button" className="quiet" onClick={() => setAsking(true)}>{t("home.clear")}</button>
+              ))}
+            </div>
+            {recent.length === 0 ? (
+              <p className="rempty">{t("home.empty")}</p>
+            ) : (
+              <div className="rlist">
+                {recent.slice(0, RECENT_MAX).map((r) => (
+                  <button key={r.path} type="button" className="rec" title={r.path} onClick={() => onOpenRecent(r.path)}>
+                    <Icon name="doc" />
+                    <span className="rc-t"><b>{r.fileName}</b><small>{recoveryFolder(r.folder)}</small></span>
+                    <span className="rc-p">{t("home.lastPage", { page: r.page })}</span>
+                  </button>
                 ))}
               </div>
-              {recent.length === 0 ? (
-                <p className="rempty">{t("home.empty")}</p>
-              ) : (
-                <div className="rlist">
-                  {recent.slice(0, RECENT_MAX).map((r) => (
-                    <button key={r.path} type="button" className="rec" onClick={() => onOpenRecent(r.path)}>
-                      <Icon name="doc" />
-                      <span className="rc-t"><b>{r.fileName}</b><small>{r.folder}</small></span>
-                      <span className="rc-p">{t("home.lastPage", { page: r.page })}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
+            )}
           </div>
         )}
-        </div>
       </div>
     </section>
   );

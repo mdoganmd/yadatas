@@ -528,3 +528,8 @@ it("pins camelCase argument names of the markdown save commands", async () => {
   await mdSavePdf("x", "a.md", "a.pdf", "letter");
   expect(invokeMock).toHaveBeenLastCalledWith("md_save_pdf", { text: "x", mdPath: "a.md", out: "a.pdf", paper: "letter" });
 });
+
+it("the real default asks for consent (test setup answers it for window tests)", async () => {
+  vi.resetModules();
+  expect((await vi.importActual<typeof import("./core")>("./core")).DEFAULT_SETTINGS.updateConsent).toBeNull();
+});
