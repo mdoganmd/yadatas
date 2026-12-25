@@ -46,6 +46,8 @@ pub mod image;
 pub mod link;
 /// Matrix operations
 pub mod matrix;
+/// Tesseract ile metin tanıma
+pub mod ocr;
 /// Outline
 pub mod outline;
 /// Output

@@ -334,6 +334,8 @@ export interface Settings {
   bookCoverAlone: boolean;
   bookGap: "joined" | "gap";
   updateConsent: boolean | null; // null: henüz sorulmadı
+  ocrBackground: boolean;
+  ocrLang: "tr" | "en";
   // Son üçünü yalnız Rust yazar; yama bunları değiştiremez.
   updateLastCheck: number | null;
   updateFound: string | null;
@@ -360,6 +362,8 @@ export const DEFAULT_SETTINGS: Settings = {
   bookCoverAlone: true,
   bookGap: "joined",
   updateConsent: null,
+  ocrBackground: true,
+  ocrLang: "tr",
   updateLastCheck: null,
   updateFound: null,
   lastRunVersion: null,
@@ -673,11 +677,6 @@ export async function estimateCompressedSize(docId: number, level: CompressLevel
 }
 export const cancelEstimate = (docId: number, requestId: number) => call<void>("cancel_estimate", { docId, requestId });
 
-export interface OcrLanguages {
-  tr: boolean;
-  en: boolean;
-}
-
 export interface OcrProgress {
   requestId: string;
   done: number;
@@ -691,15 +690,17 @@ export interface OcrOutcome {
   failed: number;
   cancelled: boolean;
   droppedHistory: boolean;
-  missingLangs: Lang[];
   doc: DocInfo;
 }
 
-export const ocrLanguages = () => call<OcrLanguages>("ocr_languages");
 /** Belge açılışındaki sorguyu ilk sayfa çizildikten sonra başlat. */
 export const hasScannedPages = (session: number) => call<boolean>("has_scanned_pages", { session });
 export const runOcr = (session: number, requestId: string) => call<OcrOutcome>("run_ocr", { session, requestId });
 export const cancelOcr = (requestId: string) => call<void>("cancel_ocr", { requestId });
+export const readingFocus = (docId: number | null, index: number) => call<void>("reading_focus", { docId, index });
+export interface OcrText { docId: number; keys: string[]; done: number; total: number; state: "reading" | "done" | "stopped"; cleared: boolean /* saklanan metin az önce silindi */ }
+export const onOcrText = (cb: (text: OcrText) => void): Promise<UnlistenFn> =>
+  getCurrentWebviewWindow().listen<OcrText>("ocr-text", ({ payload }) => cb(payload));
 export const onOcrProgress = (cb: (progress: OcrProgress) => void): Promise<UnlistenFn> =>
   getCurrentWebviewWindow().listen<OcrProgress>("ocr-progress", ({ payload }) => cb(payload));
 export const extractPages = (docId: number, pages: PageRef[], dir: string) =>
@@ -786,8 +787,8 @@ export type BatchTextProgress<O> =
   | { kind: "noOcrTargets"; file: number } // yalnız Word/metin: OCR açık, tanınacak sayfa yok
   | { kind: "finished"; file: number; outcome: O };
 type BatchTextInput = Omit<ConvertPdfInput, "pages">;
-export type BatchOcrResult = { outcomes: BatchOcrOutcome[]; cancelled: boolean; missingLangs: Lang[] };
-export type BatchExportResult = { outcomes: BatchExportOutcome[]; cancelled: boolean; missingLangs: Lang[] };
+export type BatchOcrResult = { outcomes: BatchOcrOutcome[]; cancelled: boolean };
+export type BatchExportResult = { outcomes: BatchExportOutcome[]; cancelled: boolean };
 export const batchOcr = (job: { inputs: BatchTextInput[]; outDir: string | null }, jobId: string) =>
   call<BatchOcrResult>("batch_ocr", { job, jobId });
 export const batchExport = (job: { inputs: BatchTextInput[]; outDir: string | null; kind: "docx" | "txt" | "md"; ocr: boolean; stripHeaders?: boolean; language?: Lang }, jobId: string) =>
@@ -869,10 +870,11 @@ export const listRecent = () => call<RecentDoc[]>("list_recent");
 export const clearHistory = () => call<void>("clear_history");
 export const updatePosition = (docId: number, page: number, zoom: number, offsetFrac: number, book: boolean) =>
   call<void>("update_position", { docId, page, zoom, offsetFrac, book });
-export const searchPages = (docId: number, query: string, from: number, to: number, maxHits: number) =>
-  call<SearchHit[]>("search_pages", { docId, query, from, to, maxHits });
+/** `includeOcr`: arka planda okunan metin de katılır; yalnız arama kutusu ve seçim ister. */
+export const searchPages = (docId: number, query: string, from: number, to: number, maxHits: number, includeOcr?: boolean) =>
+  call<SearchHit[]>("search_pages", { docId, query, from, to, maxHits, includeOcr });
 export const pageLinks = (docId: number, index: number) => call<PageLink[]>("page_links", { docId, index });
-export const pageText = (docId: number, index: number) => call<TextLine[]>("page_text", { docId, index });
+export const pageText = (docId: number, index: number, includeOcr?: boolean) => call<TextLine[]>("page_text", { docId, index, includeOcr });
 export const pageMarks = (docId: number, index: number) => call<MarksResult>("page_marks", { docId, index });
 export const applyMark = (docId: number, index: number, op: MarkOp) => {
   if ("mark" in op && op.mark.kind === "textBox") {
@@ -938,6 +940,8 @@ export interface FontInfo {
 export const documentProperties = (docId: number) => call<DocProperties>("document_properties", { docId });
 export const documentFonts = (docId: number) => call<FontInfo[]>("document_fonts", { docId });
 export const openExternal = (url: string) => call<void>("open_external", { url });
+export const openSourceCode = () => call<void>("open_source_code");
+export const openLicense = () => call<void>("open_license");
 
 export interface Printers {
   printers: string[];

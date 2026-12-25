@@ -2,7 +2,7 @@
 use crate::batch_compress::PdfInput;
 use crate::convert::{path_stem, publish};
 use crate::names::unique_path_with_extension;
-use crate::ocr::{classify_page, scan_like, OcrBackend, OcrLang, OcrLangs, OcrOutcome, PageScan};
+use crate::ocr::{classify_page, scan_like, OcrBackend, PageScan};
 use crate::produce::create_temp_file;
 use crate::md_export::publish::{publish_markdown, Staging};
 use crate::md_export::{kept_images, page_model, page_model_with, to_markdown, Block, ImageSink, MdOptions, MdPages};
@@ -64,8 +64,6 @@ pub enum ExportProgress<'a> {
 pub struct ExportResult {
     pub outcomes: Vec<ExportFileOutcome>,
     pub cancelled: bool,
-    /// OCR kapalıysa boştur.
-    pub missing_langs: Vec<OcrLang>,
 }
 
 /// `ocr == None`: "Taranmış sayfaları OCR ile tanı" kapalı.
@@ -73,7 +71,7 @@ pub fn export_pdfs(
     inputs: Vec<PdfInput>,
     kind: TextExport,
     dir: Option<&Path>,
-    ocr: Option<(&dyn OcrBackend, OcrLangs)>,
+    ocr: Option<&dyn OcrBackend>,
     cancel: &Arc<AtomicBool>,
     emit: impl FnMut(ExportProgress<'_>),
 ) -> ExportResult {
@@ -86,7 +84,7 @@ pub fn export_pdfs_named(
     kind: TextExport,
     dir: Option<&Path>,
     english_names: bool,
-    ocr: Option<(&dyn OcrBackend, OcrLangs)>,
+    ocr: Option<&dyn OcrBackend>,
     cancel: &Arc<AtomicBool>,
     emit: impl FnMut(ExportProgress<'_>),
 ) -> ExportResult {
@@ -101,7 +99,7 @@ fn export_pdfs_with(
     kind: TextExport,
     dir: Option<&Path>,
     english_names: bool,
-    ocr: Option<(&dyn OcrBackend, OcrLangs)>,
+    ocr: Option<&dyn OcrBackend>,
     cancel: &Arc<AtomicBool>,
     #[cfg(test)] before_write: &dyn Fn(&Path) -> Option<std::fs::File>,
     #[cfg(test)] after_write: &dyn Fn(),
@@ -110,7 +108,6 @@ fn export_pdfs_with(
     let mut result = ExportResult {
         outcomes: Vec::with_capacity(inputs.len()),
         cancelled: false,
-        missing_langs: ocr.map(|(_, langs)| OcrOutcome::with_languages(langs).missing_langs).unwrap_or_default(),
     };
     for (file, input) in inputs.into_iter().enumerate() {
         if cancel.load(Relaxed) {
@@ -145,7 +142,7 @@ fn export_one(
     kind: TextExport,
     dir: Option<&Path>,
     english_names: bool,
-    ocr: Option<(&dyn OcrBackend, OcrLangs)>,
+    ocr: Option<&dyn OcrBackend>,
     cancel: &Arc<AtomicBool>,
     #[cfg(test)] before_write: &dyn Fn(&Path) -> Option<std::fs::File>,
     #[cfg(test)] after_write: &dyn Fn(),
@@ -158,9 +155,9 @@ fn export_one(
     let source = input.path.clone();
     let worker = DocWorker::spawn(input.path, input.password)?;
     let (mut ocr_pages, mut ocr_failed) = (0, 0);
-    if let Some((backend, langs)) = ocr {
+    if let Some(backend) = ocr {
         // OCR yalnız bellekteki belgede yürür; hiçbir yere kaydedilmez.
-        let outcome = worker.run_ocr(backend, langs, cancel.clone(), |progress| page(Some((progress.done, progress.total))))?;
+        let outcome = worker.run_ocr(backend, cancel.clone(), |progress| page(Some((progress.done, progress.total))))?;
         if outcome.cancelled {
             return Err(CoreError::Cancelled);
         }
@@ -414,7 +411,6 @@ mod tests {
         Some(file)
     }
 
-    const LANGS: OcrLangs = OcrLangs { tr: true, en: false };
 
     struct TestDir(PathBuf);
     impl TestDir {
@@ -459,7 +455,7 @@ mod tests {
             vec![input(path)],
             kind,
             Some(dir),
-            ocr.map(|backend| (backend as &dyn OcrBackend, LANGS)),
+            ocr.map(|backend| backend as &dyn OcrBackend),
             &Arc::new(AtomicBool::new(false)),
             |_| {},
         )
@@ -648,7 +644,6 @@ mod tests {
         let result = run(&source, TextExport::Docx, &dir.0, Some(&fake("iğne")));
         let (path, ocr_pages) = written(&result);
         assert_eq!(ocr_pages, 1);
-        assert_eq!(result.missing_langs, [OcrLang::En]);
         assert!(document_xml(path).contains("iğne"));
         assert_eq!(media(path), Vec::<String>::new());
     }
@@ -1175,7 +1170,6 @@ BT /F 12 Tf 3 Tr 20 60 Td (Gizli) Tj ET
         let docx = run(&source, TextExport::Docx, &dir.0, None);
         let (path, ocr_pages) = written(&docx);
         assert_eq!(ocr_pages, 0);
-        assert!(docx.missing_langs.is_empty());
         assert!(!document_xml(path).contains("<w:t"));
         // OCR kapalı: tarama sayfası Word'e resim olarak gider (sayfa başına bir resim); .txt boş kalır.
         assert_eq!(media(path).len(), 2);
@@ -1245,7 +1239,7 @@ EI Q
 
     struct FailingBackend;
     impl OcrBackend for FailingBackend {
-        fn recognize(&self, _: &[u8], _: u32, _: u32) -> Result<OcrPage, CoreError> {
+        fn recognize(&self, _: &[u8], _: u32, _: u32, _: &std::sync::atomic::AtomicBool) -> Result<OcrPage, CoreError> {
             Err(CoreError::Internal("ocr failed".into()))
         }
         fn max_dimension(&self) -> u32 {
@@ -1262,7 +1256,7 @@ EI Q
                 vec![input(&source)],
                 kind,
                 Some(&dir.0),
-                Some((&FailingBackend, LANGS)),
+                Some(&FailingBackend),
                 &Arc::new(AtomicBool::new(false)),
                 |_| {},
             );
@@ -1316,7 +1310,7 @@ EI Q
         let backend = fake("iğne");
         let events = |source: &Path| {
             let mut seen = Vec::new();
-            export_pdfs(vec![input(source)], TextExport::Txt, Some(&dir.0), Some((&backend, LANGS)), &Arc::new(AtomicBool::new(false)), |progress| {
+            export_pdfs(vec![input(source)], TextExport::Txt, Some(&dir.0), Some(&backend), &Arc::new(AtomicBool::new(false)), |progress| {
                 seen.push(match progress {
                     ExportProgress::Started { .. } => "started".to_owned(),
                     ExportProgress::Page { done, total, .. } => format!("page {done}/{total}"),
@@ -1347,7 +1341,7 @@ EI Q
             // OCR sürerken iptal.
             let cancel = Arc::new(AtomicBool::new(false));
             let backend = fake("iğne");
-            let result = export_pdfs(vec![input(&source)], kind, Some(&dir.0), Some((&backend, LANGS)), &cancel, |progress| {
+            let result = export_pdfs(vec![input(&source)], kind, Some(&dir.0), Some(&backend), &cancel, |progress| {
                 if matches!(progress, ExportProgress::Page { done: 1, .. }) {
                     cancel.store(true, Relaxed);
                 }
@@ -1477,7 +1471,7 @@ EI Q
             TextExport::Markdown { strip_headers },
             Some(dir),
             english,
-            ocr.map(|backend| (backend as &dyn OcrBackend, LANGS)),
+            ocr.map(|backend| backend as &dyn OcrBackend),
             &Arc::new(AtomicBool::new(false)),
             |_| {},
         )
@@ -1579,7 +1573,7 @@ EI Q
             TextExport::Markdown { strip_headers: false },
             Some(&dir.0),
             false,
-            Some((&FailingBackend, LANGS)),
+            Some(&FailingBackend),
             &Arc::new(AtomicBool::new(false)),
             |_| {},
         );

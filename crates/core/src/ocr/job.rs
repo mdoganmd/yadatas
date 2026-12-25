@@ -1,10 +1,10 @@
 use super::detect::scan_regions;
 use super::layer::{write_empty_ocr_layer, write_ocr_layer_in_regions};
-use super::{finish_ocr_font, OcrFontHandle, OcrLang, OcrLangs, OcrPage, OcrPageImage, PageScan};
+use super::{finish_ocr_font, OcrFontHandle, OcrPage, OcrPageImage, PageScan};
 use crate::produce::{open_fresh, stamp_of};
 use crate::workspace::{backup_source, Secret, Source, Workspace};
 use crate::{CoreError, PageRef, RectPt};
-use mupdf::{pdf::PdfDocument, Colorspace, Device, Matrix, Pixmap, Rect};
+use mupdf::{pdf::{PdfDocument, PdfPage}, Colorspace, Device, DisplayList, Matrix, Pixmap, Rect};
 use std::collections::{btree_map::Entry, BTreeMap};
 use std::sync::Arc;
 
@@ -23,30 +23,33 @@ pub struct OcrOutcome {
     pub failed: u32,
     pub cancelled: bool,
     pub dropped_history: bool,
-    pub missing_langs: Vec<OcrLang>,
-}
-
-impl OcrOutcome {
-    pub(crate) fn with_languages(langs: OcrLangs) -> Self {
-        Self {
-            missing_langs: [(langs.tr, OcrLang::Tr), (langs.en, OcrLang::En)]
-                .into_iter()
-                .filter_map(|(installed, lang)| (!installed).then_some(lang))
-                .collect(),
-            ..Self::default()
-        }
-    }
 }
 
 pub(crate) struct OcrTarget {
     pub(crate) page: PageRef,
-    keep_out: Vec<RectPt>,
-    regions: Vec<Rect>,
+    pub(super) keep_out: Vec<RectPt>,
+    pub(super) regions: Vec<Rect>,
 }
 
 pub(crate) struct OcrRaster {
     pub(crate) pixels: Vec<u8>,
     pub(crate) image: OcrPageImage,
+}
+
+/// Okuyucunun sayfası: çizim listesi işçide çıkar, pikselleştirme okuyucunun iş parçacığındadır.
+pub(crate) struct OcrList {
+    list: DisplayList,
+    draw: Matrix,
+    image: OcrPageImage,
+}
+
+impl OcrList {
+    pub(crate) fn rasterise(self) -> Result<OcrRaster, CoreError> {
+        let Self { list, draw, image } = self;
+        let area = Rect::new(0., 0., image.width as f32, image.height as f32);
+        let pixels = raster(&image, |device| list.run(device, &draw, area))?;
+        Ok(OcrRaster { pixels, image })
+    }
 }
 
 #[derive(Default)]
@@ -82,6 +85,22 @@ impl Workspace {
         target: &OcrTarget,
         limit: u32,
     ) -> Result<OcrRaster, CoreError> {
+        let (pdf_page, draw, image) = self.ocr_geometry(target, limit)?;
+        let pixels = raster(&image, |device| pdf_page.run_contents(device, &draw))?;
+        Ok(OcrRaster { pixels, image })
+    }
+
+    /// `render_for_ocr` ile aynı boyut ve dönüşüm; yalnız içerik, pikselsiz.
+    pub(crate) fn ocr_list(&self, target: &OcrTarget, limit: u32) -> Result<OcrList, CoreError> {
+        let (pdf_page, draw, image) = self.ocr_geometry(target, limit)?;
+        let mut list = DisplayList::new(pdf_page.bounds().map_err(render_error)?).map_err(render_error)?;
+        let device = Device::from_display_list(&mut list).map_err(render_error)?;
+        pdf_page.run_contents(&device, &Matrix::IDENTITY).map_err(render_error)?;
+        drop(device);
+        Ok(OcrList { list, draw, image })
+    }
+
+    fn ocr_geometry(&self, target: &OcrTarget, limit: u32) -> Result<(PdfPage, Matrix, OcrPageImage), CoreError> {
         let page = target.page;
         let source = &self.sources[page.source as usize];
         let pdf = PdfDocument::try_from(source.doc.inner.clone()).map_err(render_error)?;
@@ -99,23 +118,11 @@ impl Workspace {
         if width > limit || height > limit {
             return Err(CoreError::ImageTooLarge);
         }
-        let mut pixmap =
-            Pixmap::new_with_w_h(&Colorspace::device_bgr(), width as i32, height as i32, true)
-                .map_err(render_error)?;
-        pixmap.clear_with(255).map_err(render_error)?;
         let mut draw = ctm;
         draw.concat(Matrix::new_translate(
             -(device_bounds.x0 as f32),
             -(device_bounds.y0 as f32),
         ));
-        let device = Device::from_pixmap(&pixmap).map_err(render_error)?;
-        pdf_page
-            .run_contents(&device, &draw)
-            .map_err(render_error)?;
-        drop(device);
-        // Kopyadan hemen sonra pixmap bırakılır: sonraki adımlar sırasında bellekte iki kopya birden tutulmaz.
-        let pixels = pixmap.samples().to_vec();
-        drop(pixmap);
         let mut to_page = draw.invert().ok_or(CoreError::ImageInvalid)?;
         to_page.concat(
             pdf_page
@@ -124,15 +131,21 @@ impl Workspace {
                 .invert()
                 .ok_or(CoreError::ImageInvalid)?,
         );
-        Ok(OcrRaster {
-            pixels,
-            image: OcrPageImage {
-                width,
-                height,
-                to_page,
-            },
-        })
+        Ok((pdf_page, draw, OcrPageImage { width, height, to_page }))
     }
+}
+
+/// Beyaz zemine `paint` ile çizip BGRA baytlarını döndürür.
+fn raster(image: &OcrPageImage, paint: impl FnOnce(&Device) -> Result<(), mupdf::Error>) -> Result<Vec<u8>, CoreError> {
+    let mut pixmap =
+        Pixmap::new_with_w_h(&Colorspace::device_bgr(), image.width as i32, image.height as i32, true)
+            .map_err(render_error)?;
+    pixmap.clear_with(255).map_err(render_error)?;
+    let device = Device::from_pixmap(&pixmap).map_err(render_error)?;
+    paint(&device).map_err(render_error)?;
+    drop(device);
+    // Kopyadan hemen sonra pixmap bırakılır: sonraki adımlar sırasında bellekte iki kopya birden tutulmaz.
+    Ok(pixmap.samples().to_vec())
 }
 
 fn render_error(_: mupdf::Error) -> CoreError {

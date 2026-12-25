@@ -71,6 +71,7 @@ pub fn run() {
         .manage(pending::PendingPaths::new())
         .manage(windows::Windows::default())
         .manage(sessions::Sessions::new())
+        .manage(ocr_cmds::Readers::default())
         .manage(perf::Perf::new(args.perf_log))
         .manage(prefetch::Prefetch::new())
         .manage(print::PrintState::default())
@@ -161,6 +162,8 @@ pub fn run() {
             form_cmds::set_field,
             form_cmds::save_flattened,
             commands::open_external,
+            commands::open_source_code,
+            commands::open_license,
             update::update_state,
             update::update_check_now,
             update::update_download,
@@ -228,8 +231,8 @@ pub fn run() {
             print::cancel_print,
             convert_cmds::convert_files,
             convert_cmds::cancel_convert,
-            ocr_cmds::ocr_languages,
             ocr_cmds::has_scanned_pages,
+            ocr_cmds::reading_focus,
             convert_cmds::run_ocr,
             convert_cmds::cancel_ocr,
             convert_cmds::batch_compress,
@@ -252,6 +255,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app, event| {
+            // Pencereler kapanınca doğrudan çıkılan yol `exit_or_install`dan geçmez.
+            if let RunEvent::Exit = event {
+                app.state::<ocr_cmds::Readers>().close_all(windows::READERS_LIMIT);
+            }
             if let RunEvent::ExitRequested { code: None, api, .. } = event {
                 let windows = app.state::<windows::Windows>();
                 if windows.defer_exit() {

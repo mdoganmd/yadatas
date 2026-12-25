@@ -35,7 +35,3 @@ export function ocrFinishText({ recognized, total, failed }: OcrCounts): string 
 
 /** İptal bildirimi: "OCR durduruldu · 12 sayfadan 3'ü tanındı." */
 export const ocrStoppedText = ({ recognized, total }: OcrCounts): string => t("ocr.stopped", { total, count: count(recognized, currentLang()) });
-
-/** Kurulu olmayan her OCR dili için bir satır. */
-export const missingLangLines = (langs: readonly Lang[]): string[] =>
-  langs.map((l) => t("ocr.langMissing", { lang: t(l === "tr" ? "ocr.langTr" : "ocr.langEn") }));

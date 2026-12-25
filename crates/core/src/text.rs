@@ -104,6 +104,21 @@ fn same_search_rects(left: &[RectPt], right: &[RectPt]) -> bool {
     })
 }
 
+/// OCR metni: i, ı, I, İ birbirine eşit; aynı yerdeki eşleşme ikinci kez eklenmez.
+pub(crate) fn add_dotless_hits(hits: &mut Vec<Vec<RectPt>>, needle: &str, mut lines: Vec<TextLine>, view: SizePt, max_hits: usize) {
+    let dotless = |c: char| if matches!(c, 'ı' | 'İ' | 'I') { 'i' } else { c };
+    lines.iter_mut().flat_map(|line| &mut line.chars).for_each(|ch| ch.c = dotless(ch.c));
+    let needle: String = needle.chars().map(dotless).collect();
+    for rects in crate::redact_find::search_turkish(&needle, &lines, view, max_hits) {
+        if hits.len() >= max_hits {
+            break;
+        }
+        if !hits.iter().any(|hit| same_search_rects(hit, &rects)) {
+            hits.push(rects);
+        }
+    }
+}
+
 impl Document {
     pub(crate) fn page_text(&self, index: u32, size: SizePt, rotation: u16) -> Result<Vec<TextLine>, CoreError> {
         self.page_text_with(index, size, rotation, true)
@@ -169,19 +184,8 @@ impl Document {
         if hits.len() < max_hits && needle.contains(['i', 'I', 'İ', 'ı'])
             && crate::ocr::has_ocr_font(&page).unwrap_or(false)
         {
-            let dotless = |c: char| if matches!(c, 'ı' | 'İ' | 'I') { 'i' } else { c };
-            let mut lines = text_lines(&tp, |p| PointPt { x: p.x - b.x0, y: p.y - b.y0 });
-            lines.iter_mut().flat_map(|line| &mut line.chars).for_each(|ch| ch.c = dotless(ch.c));
-            let needle: String = needle.chars().map(dotless).collect();
-            let view = SizePt { width: b.width(), height: b.height() };
-            for rects in crate::redact_find::search_turkish(&needle, &lines, view, max_hits) {
-                if !hits.iter().any(|hit| same_search_rects(hit, &rects)) {
-                    hits.push(rects);
-                    if hits.len() == max_hits {
-                        break;
-                    }
-                }
-            }
+            let lines = text_lines(&tp, |p| PointPt { x: p.x - b.x0, y: p.y - b.y0 });
+            add_dotless_hits(&mut hits, needle, lines, SizePt { width: b.width(), height: b.height() }, max_hits);
         }
         hits.truncate(max_hits);
         Ok(hits)

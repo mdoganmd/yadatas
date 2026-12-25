@@ -8,7 +8,6 @@ import { ConverterSheet } from "./ConverterSheet";
 const ipc = vi.hoisted(() => ({
   udf: vi.fn<(job: { inputs: string[]; outDir: string | null }, jobId: string) => Promise<BatchUdfResult>>(),
   listen: vi.fn<(cb: (event: BatchUdfProgress) => void, jobId: string) => Promise<() => void>>(),
-  langs: vi.fn(async () => ({ tr: true, en: true })),
   cancel: vi.fn(async (_jobId: string) => {}),
   sizes: vi.fn<(paths: string[]) => Promise<(number | null)[]>>(),
   pick: vi.fn(),
@@ -16,7 +15,7 @@ const ipc = vi.hoisted(() => ({
 vi.mock("../api/core", async (orig) => ({
   ...await orig<typeof import("../api/core")>(),
   batchUdfPdf: ipc.udf, onBatchUdfProgress: ipc.listen,
-  cancelConvert: ipc.cancel, fileSizes: ipc.sizes, ocrLanguages: ipc.langs, openOutputFolder: vi.fn(async () => {}),
+  cancelConvert: ipc.cancel, fileSizes: ipc.sizes, openOutputFolder: vi.fn(async () => {}),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: ipc.pick }));
 

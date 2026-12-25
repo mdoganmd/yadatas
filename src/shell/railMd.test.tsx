@@ -50,6 +50,25 @@ describe("rail on a Markdown tab", () => {
   });
 });
 
+describe("Markdown tips", () => {
+  it("button_only_in_edit_mode_and_card_lists_pairs", async () => {
+    const read = rail();
+    expect(screen.queryByRole("button", { name: t("md.tips") })).toBeNull();
+    read.unmount();
+    const onToggleTips = vi.fn();
+    rail({ markdown: { mode: "edit", onToggleMode: vi.fn(), onSavePdf: vi.fn(), tips: true, onToggleTips } });
+    const b = screen.getByRole("button", { name: t("md.tips") });
+    expect(screen.getByRole("button", { name: t("md.savePdf") }).nextElementSibling).toBe(b);
+    expect(b).toHaveAttribute("aria-expanded", "true");
+    const card = await screen.findByRole("region", { name: t("md.tips") });
+    const sources = [...card.querySelectorAll("dd")].map((x) => x.textContent);
+    expect(sources).toEqual(["**kalın**", "*eğik*", "~~üstü çizili~~", "`kod`", "# Başlık", "## Alt başlık", "- madde", "1. sıralı madde", "- [ ] yapılacak", "> alıntı", "[metin](adres)", "![açıklama](resim.png)", "---"]);
+    expect(card.querySelectorAll("button")).toHaveLength(0);
+    await userEvent.click(b);
+    expect(onToggleTips).toHaveBeenCalled();
+  });
+});
+
 describe("tab mark", () => {
   const props = { activeId: 1, onActivate: vi.fn(), onMove: vi.fn(), onClose: vi.fn(), onNew: vi.fn(), canUndo: false, canRedo: false, onUndo: vi.fn(), onRedo: vi.fn(), canPrint: true, onPrint: vi.fn(), canSave: false, canSaveAs: true, onSave: vi.fn(), onSaveAs: vi.fn(), thumbsOpen: false, onToggleThumbs: vi.fn(), searchOpen: false, onToggleSearch: vi.fn(), onToggleSettings: vi.fn(), settingsOpen: false };
   it("tab_shows_md_mark", () => {

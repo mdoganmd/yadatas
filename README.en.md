@@ -17,7 +17,7 @@ The installer (`Yadatas_..._x64-setup.exe`) is unsigned. If Windows SmartScreen 
 - **Reading:** fast PDF viewing, tabs, thumbnail panel, search, book mode (two facing pages), full screen, printing, dark and light themes.
 - **Editing:** annotations (highlight, pen, note, text box, image, signature), form filling, text editing, permanent redaction.
 - **Pages and files:** page editing, merge, split, compression, password and permissions, watermark, page numbers, header/footer.
-- **OCR:** makes scanned pages searchable (using Windows' built-in recognizer).
+- **OCR:** makes scanned pages permanently searchable (with Tesseract, built in; Turkish and English). When you open a scanned document, its pages are also read in the background: you can select and search the text, and the file does not change. Windows' own recognizer does this; if Windows lacks the package for the chosen language, Tesseract does.
 - **Scan:** turns phone photos into one PDF, with detected and straightened page corners.
 - **Convert:** Office → PDF (Word, Excel, PowerPoint; needs Microsoft Office installed), UDF → PDF, image → PDF, PDF → image (PNG, JPEG, TIFF), PDF → Word, PDF → text, PDF ↔ Markdown.
 - **UYAP UDF:** shows UDF documents read-only and displays their e-signature info.
@@ -41,11 +41,10 @@ The installer (`Yadatas_..._x64-setup.exe`) is unsigned. If Windows SmartScreen 
 
 Your documents and file names are never sent anywhere. If you allow it, Yadataş only checks whether there is a new version (at most once a day; if it cannot connect, it tries again at the next start) and downloads it if you choose. To do this it connects to GitHub and GitHub's file servers, which see your internet (IP) address. Windows may also contact other servers on its own to check certificates. The Windows component that draws the interface (Microsoft WebView2) may also contact Microsoft on its own, regardless of this choice; Yadataş does not start those connections. If you do not allow it, Yadataş connects nowhere unless you press "Check now" or "Update". You can change this in Settings.
 
-Web images in Markdown are not loaded. If you click a web link in a PDF, the address opens in your default browser; you can turn this off in Settings. OCR and Office → PDF also use the Windows and Office components already on your computer.
+Web images in Markdown are not loaded. If you click a web link in a PDF, the address opens in your default browser; you can turn this off in Settings. OCR runs on your computer; nothing is sent. Office → PDF also uses the Office already on your computer.
 
 ## Requirements
 
-- OCR needs a Turkish or English OCR language pack installed in Windows (Settings → Time & language → Language).
 - Office → PDF needs Microsoft Office installed.
 
 ## Building from source

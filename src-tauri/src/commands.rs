@@ -1,4 +1,5 @@
 use crate::dto::{DocInfoDto, ErrorDto, FontDto, PageLinkDto, PropertiesDto, RecentDto, SearchHitDto, StartupDto};
+use crate::ocr_cmds::{read_config, Readers};
 use crate::pending::PendingPaths;
 use crate::perf::Perf;
 use crate::prefetch::Prefetch;
@@ -106,12 +107,13 @@ pub async fn search_pages(
     from: u32,
     to: u32,
     max_hits: u32,
+    include_ocr: Option<bool>,
 ) -> Result<Vec<SearchHitDto>, ErrorDto> {
     let worker = sessions.get(doc_id)?;
     if query.chars().count() > MAX_QUERY_CHARS {
         return Ok(Vec::new());
     }
-    let hits = tauri::async_runtime::spawn_blocking(move || worker.search(&query, from, to, max_hits as usize))
+    let hits = tauri::async_runtime::spawn_blocking(move || worker.search_with(&query, from, to, max_hits as usize, include_ocr.unwrap_or(false)))
         .await
         .map_err(|_| ErrorDto { code: "internal", page: None, draft: None, reason: None })??;
     Ok(hits.into_iter().map(Into::into).collect())
@@ -199,10 +201,11 @@ pub fn get_settings(store: State<'_, Store>) -> Settings {
 }
 
 #[tauri::command]
-pub fn update_settings(window: Window, store: State<'_, Store>, recovery: State<'_, Recovery>, patch: SettingsPatch) -> Result<Settings, ErrorDto> {
+pub fn update_settings(window: Window, store: State<'_, Store>, recovery: State<'_, Recovery>, readers: State<'_, Readers>, patch: SettingsPatch) -> Result<Settings, ErrorDto> {
     let app = window.app_handle();
     let consented = patch.update_consent == Some(true);
     let result = recovery.set_settings(&store, patch, |merged| {
+        readers.configure(read_config(merged));
         let windows = app.webview_windows();
         emit_settings(windows.keys().map(String::as_str), window.label(), merged, |label, settings| {
             let _ = app.emit_to(label, "settings-changed", settings);
@@ -242,6 +245,19 @@ pub fn open_external(store: State<'_, Store>, url: String) -> Result<(), ErrorDt
         return Ok(());
     }
     tauri_plugin_opener::open_url(&url, None::<&str>).map_err(|_| ErrorDto { code: "internal", page: None, draft: None, reason: None })
+}
+
+/// Adres ve dosya adı burada sabittir: arayüz yol ya da adres veremez. "Dış bağlantıları tarayıcıda aç" yalnız belge içi bağlantılar içindir.
+#[tauri::command]
+pub fn open_source_code() -> Result<(), ErrorDto> {
+    tauri_plugin_opener::open_url("https://github.com/mdoganmd/yadatas", None::<&str>).map_err(|_| ErrorDto::code("internal"))
+}
+
+#[tauri::command]
+pub fn open_license() -> Result<(), ErrorDto> {
+    // resource_dir değil: \\?\ önekli yol döndürebiliyor, kabuk onu açamaz. Windows'ta kaynaklar programın yanındadır.
+    let exe = std::env::current_exe().map_err(|_| ErrorDto::code("internal"))?;
+    tauri_plugin_opener::open_path(exe.with_file_name("LICENSE.txt"), None::<&str>).map_err(|_| ErrorDto::code("internal"))
 }
 
 #[tauri::command]

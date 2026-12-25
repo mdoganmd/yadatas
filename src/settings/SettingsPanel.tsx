@@ -1,6 +1,6 @@
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { useEffect, useId, useRef, useState } from "react";
-import { deleteSignature, listSignatures, ocrLanguages, type OcrLanguages, renameSignature, updateCheckNow, type UpdateCheck, type Backdrop, type OutputMode, type SavedSignature, type LightSurface, type Settings, type ThemePref } from "../api/core";
+import { deleteSignature, listSignatures, openLicense, openSourceCode, renameSignature, updateCheckNow, type UpdateCheck, type Backdrop, type OutputMode, type SavedSignature, type LightSurface, type Settings, type ThemePref } from "../api/core";
 import brandMark from "../assets/brand/yadatas-isaret.svg";
 import { t, type Lang, type MessageKey } from "../i18n";
 import { Icon } from "../icons/Icon";
@@ -50,6 +50,7 @@ const THEMES: [ThemePref, MessageKey][] = [["system", "settings.themeSystem"], [
 const OUTPUTS: [OutputMode, MessageKey][] = [["ask", "settings.outputAsk"], ["source", "settings.outputSource"], ["fixed", "settings.outputFixed"]];
 const GAPS: [Settings["bookGap"], MessageKey][] = [["joined", "settings.bookGapJoined"], ["gap", "settings.bookGapSpaced"]];
 const LANGS: [Lang, MessageKey][] = [["tr", "settings.langTr"], ["en", "settings.langEn"]];
+const OCR_LANGS: [Settings["ocrLang"], MessageKey][] = [["tr", "ocr.langTr"], ["en", "ocr.langEn"]];
 
 export function SettingsPanel({ settings, onChange, onClearHistory, onClose, version, showLinks, open = true, onError }: Props) {
   const recoveryHint = useId();
@@ -74,16 +75,8 @@ export function SettingsPanel({ settings, onChange, onClearHistory, onClose, ver
   const renameSig = (id: string, name: string) => {
     renameSignature(id, name).then(() => setSigs((l) => l && l.map((x) => (x.id === id ? { ...x, name } : x))), () => onError?.(t("error.internal")));
   };
-  // OCR dilleri: panel her açılışında yeniden okunur; okunamazsa satır gösterilmez.
-  const [ocrLangs, setOcrLangs] = useState<OcrLanguages | null>(null);
-  useEffect(() => {
-    if (!open) return;
-    let gone = false;
-    ocrLanguages().then((l) => { if (!gone) setOcrLangs(l); }, () => { if (!gone) setOcrLangs(null); });
-    return () => { gone = true; };
-  }, [open]);
   // "Şimdi denetle" sonucu; panel kapanınca silinir.
-  const updateHint = useId();
+  const updateHint = useId(), ocrHint = useId();
   const [checked, setChecked] = useState<UpdateCheck | "busy" | null>(null);
   useEffect(() => { if (!open) setChecked(null); }, [open]);
   const checkNow = () => {
@@ -91,6 +84,7 @@ export function SettingsPanel({ settings, onChange, onClearHistory, onClose, ver
     updateCheckNow().then(setChecked, () => setChecked({ result: "unreachable" }));
   };
   const set = onChange;
+  const openAbout = (open: () => Promise<void>) => { open().catch(() => onError?.(t("error.internal"))); };
   const lang = settings.lang ?? resolveLang(null, navigator.language);
   const license = t("settings.licenseValue");
 
@@ -156,11 +150,13 @@ export function SettingsPanel({ settings, onChange, onClearHistory, onClose, ver
             <Switch label={t("update.setting")} describedBy={updateHint} on={settings.updateConsent === true} onToggle={() => set({ updateConsent: settings.updateConsent !== true })} />
           </div>
           <div className="up-check">
+            {/* Sürüm satırı canlı bölgenin dışında: panel açılınca okunmaz, yalnız sonuç bildirilir. */}
+            <span>{version && (checked === null || checked === "busy") ? t("update.current", { version }) : null}
+              <span role="status">{checked === null || checked === "busy" ? null
+                : checked.result === "current" ? t("update.checkCurrent")
+                : checked.result === "available" ? t("update.checkAvailable", { version: checked.version })
+                : t("update.checkUnreachable")}</span></span>
             <button type="button" className="sbtn" aria-disabled={checked === "busy" || undefined} onClick={() => { if (checked !== "busy") checkNow(); }}>{t("update.checkNow")}</button>
-            <span role="status">{checked === null || checked === "busy" ? null
-              : checked.result === "current" ? t("update.checkCurrent")
-              : checked.result === "available" ? t("update.checkAvailable", { version: checked.version })
-              : t("update.checkUnreachable")}</span>
           </div>
         </section>
         <section className="grp">
@@ -213,19 +209,12 @@ export function SettingsPanel({ settings, onChange, onClearHistory, onClose, ver
             <div className="srow"><div className="st"><b>{t("settings.openLinks")}</b><small>{t("settings.openLinksHint")}</small></div>
               <Switch label={t("settings.openLinks")} on={settings.openLinks} onToggle={() => set({ openLinks: !settings.openLinks })} /></div>
           )}
-          {ocrLangs && (
-            <div className="srow">
-              <div className="st">
-                <b>{t("ocr.settingsTitle")}</b>
-                <div className="ocr-lang-row">
-                  {([["tr", "ocr.langTr"], ["en", "ocr.langEn"]] as const).map(([l, key]) => (
-                    <span key={l} className={`of-tag${ocrLangs[l] ? "" : " no"}`}>{t(key)} {ocrLangs[l] ? "✓" : "✗"}</span>
-                  ))}
-                </div>
-                <small>{t("ocr.settingsHint")}</small>
-              </div>
-            </div>
-          )}
+          <div className="srow srow-inline srow-even">
+            <div className="st"><b>{t("ocr.background")}</b><small id={ocrHint}>{t("ocr.backgroundHint")}</small></div>
+            <Switch label={t("ocr.background")} describedBy={ocrHint} on={settings.ocrBackground} onToggle={() => set({ ocrBackground: !settings.ocrBackground })} />
+          </div>
+          <div className="srow srow-inline srow-even"><div className="st"><b>{t("ocr.settingsTitle")}</b></div>
+            <Segmented label={t("ocr.settingsTitle")} value={settings.ocrLang} options={OCR_LANGS} onPick={(ocrLang) => set({ ocrLang })} /></div>
         </section>
         <section className="grp about">
           <h3 className="gh">{t("settings.groupAbout")}</h3>
@@ -237,6 +226,11 @@ export function SettingsPanel({ settings, onChange, onClearHistory, onClose, ver
             </div>
           </div>
           <p className="about-privacy">{t("settings.aboutPrivacy")}</p>
+          <p className="about-privacy">{t("settings.aboutLicense")}</p>
+          <div className="about-links">
+            <button type="button" className="up-link" onClick={() => openAbout(openSourceCode)}><span>{t("settings.sourceCode")}</span></button>
+            <button type="button" className="up-link" onClick={() => openAbout(openLicense)}><span>{t("settings.licenseText")}</span></button>
+          </div>
         </section>
       </div>
     </aside>

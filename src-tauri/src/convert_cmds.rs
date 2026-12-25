@@ -73,7 +73,8 @@ impl ConvertState {
 
     fn request_cancel(&self, windows: &Windows, label: &str, id: String) {
         let windows = windows.lock();
-        if windows.phase(label) != Some(Phase::Open) {
+        // Kapanış beklerken de iptal geçerli (insert ile aynı).
+        if !matches!(windows.phase(label), Some(Phase::Open | Phase::Closing)) {
             return;
         }
         let mut jobs = self.0.windows.lock().unwrap_or_else(|e| e.into_inner());
@@ -263,12 +264,12 @@ pub(crate) async fn run_ocr(
     let worker = crate::ocr_cmds::worker(&app, window.label(), session)?;
     app.state::<crate::sessions::Sessions>().get_rw(session)?;
     let active = state.begin(&app.state::<Windows>(), window.label(), format!("ocr:{request_id}"))?;
+    let lang = app.state::<crate::store::Store>().settings().ocr_lang;
     tauri::async_runtime::spawn_blocking(move || {
-        use pdf_core::ocr::{ocr_languages, windows_backend};
-        let langs = ocr_languages()?;
-        let backend = windows_backend(langs.preferred().ok_or(pdf_core::CoreError::OcrUnavailable)?)?;
         let cancel = &active.job.cancel;
-        let outcome = worker.run_ocr(&*backend, langs, Arc::clone(cancel), |progress| {
+        let _pause = app.state::<crate::ocr_cmds::Readers>().pause();
+        let backend = crate::ocr_cmds::job_backend(lang, cancel)?;
+        let outcome = worker.run_ocr(&*backend, Arc::clone(cancel), |progress| {
             if !cancel.load(Relaxed) {
                 let _ = app.emit_to(EventTarget::webview_window(&active.window), "ocr-progress",
                     crate::dto::OcrProgressDto { request_id: request_id.clone(), done: progress.done, total: progress.total });
@@ -417,7 +418,6 @@ struct ScopedOcrBatchProgress<'a> {
 pub(crate) struct OcrBatchResultDto {
     outcomes: Vec<OcrBatchOutcomeDto>,
     cancelled: bool,
-    missing_langs: Vec<crate::store::Lang>,
 }
 
 #[derive(Deserialize)]
@@ -436,21 +436,16 @@ pub(crate) async fn batch_ocr(
     job_id: String,
 ) -> Result<OcrBatchResultDto, ErrorDto> {
     let active = state.begin(&app.state::<Windows>(), window.label(), job_id)?;
+    let lang = app.state::<crate::store::Store>().settings().ocr_lang;
     tauri::async_runtime::spawn_blocking(move || {
-        use pdf_core::ocr::{ocr_languages, windows_backend, OcrLang};
+        let _pause = app.state::<crate::ocr_cmds::Readers>().pause();
         // Arka uç bir kez kurulur; kurulamazsa hiçbir dosyaya başlanmaz.
-        // Kurulumdaki her hata bütün iş için `ocr_unavailable` sayılır.
-        let setup = || -> Result<_, pdf_core::CoreError> {
-            let langs = ocr_languages()?;
-            let backend = windows_backend(langs.preferred().ok_or(pdf_core::CoreError::OcrUnavailable)?)?;
-            Ok((langs, backend))
-        };
-        let (langs, backend) = setup().map_err(|_| ErrorDto::code("ocr_unavailable"))?;
+        let backend = crate::ocr_cmds::job_backend(lang, &active.job.cancel)?;
         let inputs = job.inputs.into_iter().map(|input| batch::PdfInput {
             path: input.path,
             password: input.password,
         }).collect();
-        let result = ocr_batch::ocr_pdfs(inputs, job.out_dir.as_deref(), &*backend, langs, &active.job.cancel, |event| {
+        let result = ocr_batch::ocr_pdfs(inputs, job.out_dir.as_deref(), &*backend, &active.job.cancel, |event| {
             let progress = match event {
                 OcrBatchProgress::Started { file } => OcrBatchProgressDto::Started { file },
                 OcrBatchProgress::Page { file, done, total } => OcrBatchProgressDto::Page { file, done, total },
@@ -462,10 +457,6 @@ pub(crate) async fn batch_ocr(
         Ok(OcrBatchResultDto {
             outcomes: result.outcomes.into_iter().map(Into::into).collect(),
             cancelled: result.cancelled,
-            missing_langs: result.missing_langs.into_iter().map(|lang| match lang {
-                OcrLang::Tr => crate::store::Lang::Tr,
-                OcrLang::En => crate::store::Lang::En,
-            }).collect(),
         })
     })
     .await
@@ -510,7 +501,6 @@ struct ScopedExportProgress<'a> {
 pub(crate) struct ExportResultDto {
     outcomes: Vec<ExportOutcomeDto>,
     cancelled: bool,
-    missing_langs: Vec<crate::store::Lang>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -546,15 +536,11 @@ pub(crate) async fn batch_export(
     job_id: String,
 ) -> Result<ExportResultDto, ErrorDto> {
     let active = state.begin(&app.state::<Windows>(), window.label(), job_id)?;
+    let lang = app.state::<crate::store::Store>().settings().ocr_lang;
     tauri::async_runtime::spawn_blocking(move || {
-        use pdf_core::ocr::{ocr_languages, windows_backend, OcrBackend, OcrLang};
-        // Arka uç yalnız seçenek açıksa ve bir kez kurulur; kurulumdaki her hata bütün iş için `ocr_unavailable` sayılır.
-        let setup = || -> Result<_, pdf_core::CoreError> {
-            let langs = ocr_languages()?;
-            let backend = windows_backend(langs.preferred().ok_or(pdf_core::CoreError::OcrUnavailable)?)?;
-            Ok((langs, backend))
-        };
-        let ocr = job.ocr.then(setup).transpose().map_err(|_| ErrorDto::code("ocr_unavailable"))?;
+        let _pause = job.ocr.then(|| app.state::<crate::ocr_cmds::Readers>().pause());
+        // Arka uç yalnız seçenek açıksa ve bir kez kurulur.
+        let ocr = job.ocr.then(|| crate::ocr_cmds::job_backend(lang, &active.job.cancel)).transpose()?;
         let inputs = job.inputs.into_iter().map(|input| batch::PdfInput {
             path: input.path,
             password: input.password,
@@ -564,8 +550,7 @@ pub(crate) async fn batch_export(
             ExportKindDto::Txt => TextExport::Txt,
             ExportKindDto::Md => TextExport::Markdown { strip_headers: job.strip_headers },
         };
-        let backend = ocr.as_ref().map(|(langs, backend)| (&**backend as &dyn OcrBackend, *langs));
-        let result = export_text::export_pdfs_named(inputs, kind, job.out_dir.as_deref(), job.language == Some(crate::store::Lang::En), backend, &active.job.cancel, |event| {
+        let result = export_text::export_pdfs_named(inputs, kind, job.out_dir.as_deref(), job.language == Some(crate::store::Lang::En), ocr.as_deref(), &active.job.cancel, |event| {
             let progress = match event {
                 ExportProgress::Started { file } => ExportProgressDto::Started { file },
                 ExportProgress::Page { file, done, total } => ExportProgressDto::Page { file, done, total },
@@ -578,10 +563,6 @@ pub(crate) async fn batch_export(
         Ok(ExportResultDto {
             outcomes: result.outcomes.into_iter().map(Into::into).collect(),
             cancelled: result.cancelled,
-            missing_langs: result.missing_langs.into_iter().map(|lang| match lang {
-                OcrLang::Tr => crate::store::Lang::Tr,
-                OcrLang::En => crate::store::Lang::En,
-            }).collect(),
         })
     })
     .await
@@ -999,11 +980,11 @@ mod tests {
     #[test]
     fn closing_tab_or_window_discards_staged_ocr() {
         use crate::sessions::Sessions;
-        use pdf_core::ocr::{OcrBackend, OcrLangs, OcrLine, OcrPage, OcrWord};
+        use pdf_core::ocr::{OcrBackend, OcrLine, OcrPage, OcrWord};
 
         struct Backend<'a>(&'a (dyn Fn() + Sync));
         impl OcrBackend for Backend<'_> {
-            fn recognize(&self, _: &[u8], _: u32, _: u32) -> Result<OcrPage, pdf_core::CoreError> {
+            fn recognize(&self, _: &[u8], _: u32, _: u32, _: &std::sync::atomic::AtomicBool) -> Result<OcrPage, pdf_core::CoreError> {
                 (self.0)();
                 Ok(OcrPage {
                     lines: vec![OcrLine { words: vec![OcrWord { text: "kapandi".into(), rect: [10., 20., 60., 34.] }] }],
@@ -1057,7 +1038,7 @@ mod tests {
                 let worker = &worker;
                 let backend = &backend;
                 scope.spawn(move || {
-                    let result = worker.run_ocr(backend, OcrLangs::default(), active.job.cancel.clone(), |_| {});
+                    let result = worker.run_ocr(backend, active.job.cancel.clone(), |_| {});
                     drop(active);
                     finished.send(result).unwrap();
                 });
@@ -1083,9 +1064,23 @@ mod tests {
             assert!(!worker.info().can_undo);
             assert!(worker.search("kapandi", 0, 2, 10).unwrap().is_empty());
             assert_eq!(std::fs::read(&scan).unwrap(), original);
-            assert_eq!(worker.run_ocr(&backend, OcrLangs::default(), Arc::default(), |_| {}).unwrap_err(), pdf_core::CoreError::Cancelled);
+            assert_eq!(worker.run_ocr(&backend, Arc::default(), |_| {}).unwrap_err(), pdf_core::CoreError::Cancelled);
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cancel_during_closing_is_honoured() {
+        for id in ["ocr:ocr-1", "convert-1"] {
+            let windows = Windows::default();
+            assert!(windows.lock().open("main"));
+            let state = ConvertState::default();
+            let active = state.begin(&windows, "main", id.into()).unwrap();
+            windows.lock().retire("main", &PendingPaths::new());
+            assert_eq!(windows.lock().phase("main"), Some(Phase::Closing));
+            state.request_cancel(&windows, "main", id.into());
+            assert!(active.job.cancel.load(Relaxed), "{id}");
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { CoreError, DEFAULT_SETTINGS, type Settings, type BatchExportOutcome, type BatchExportResult, type BatchOcrOutcome, type BatchOcrResult, type BatchTextProgress, type OcrLanguages } from "../api/core";
+import { CoreError, DEFAULT_SETTINGS, type Settings, type BatchExportOutcome, type BatchExportResult, type BatchOcrOutcome, type BatchOcrResult, type BatchTextProgress } from "../api/core";
 import { setLang } from "../i18n";
 import { ConverterSheet } from "./ConverterSheet";
 
@@ -10,7 +10,6 @@ const ipc = vi.hoisted(() => ({
   listenOcr: vi.fn<(cb: (event: BatchTextProgress<BatchOcrOutcome>) => void, jobId: string) => Promise<() => void>>(),
   listenExp: vi.fn<(cb: (event: BatchTextProgress<BatchExportOutcome>) => void, jobId: string) => Promise<() => void>>(),
   cancel: vi.fn(async (_jobId: string) => {}),
-  langs: vi.fn<() => Promise<OcrLanguages>>(),
   open: vi.fn<(path: string, password?: string) => Promise<{ docId: number; pageCount: number; signed: boolean; encrypted: boolean }>>(),
   confirm: vi.fn<(names: string[]) => Promise<boolean>>(),
   folder: vi.fn(async (_path: string) => {}),
@@ -18,7 +17,7 @@ const ipc = vi.hoisted(() => ({
 vi.mock("../api/core", async (orig) => ({
   ...await orig<typeof import("../api/core")>(),
   batchOcr: ipc.ocr, batchExport: ipc.exp, onBatchOcrProgress: ipc.listenOcr, onBatchExportProgress: ipc.listenExp,
-  cancelConvert: ipc.cancel, ocrLanguages: ipc.langs, openWorkspace: ipc.open, closeDocument: vi.fn(async () => {}),
+  cancelConvert: ipc.cancel, openWorkspace: ipc.open, closeDocument: vi.fn(async () => {}),
   documentProperties: vi.fn(async () => ({ fileSize: 1024 })), openOutputFolder: ipc.folder,
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
@@ -34,7 +33,7 @@ const add = async (...paths: string[]) => { await act(async () => addRef.current
 const row = (name: string) => screen.getByText(name).closest(".cv-row") as HTMLElement;
 const ocrSwitch = () => screen.getByRole("switch", { name: "Taranmış sayfaları OCR ile tanı" });
 const WORD_NOTE = "Word çıktısı düzenlenebilir metindir; sayfa görünümü birebir korunmaz.";
-const ocrDone = { cancelled: false, missingLangs: [] as BatchOcrResult["missingLangs"] };
+const ocrDone = { cancelled: false };
 const written = (path: string, ocrPages = 0, ocrFailed = 0, empty = false): BatchExportOutcome => ({ kind: "written", path, ocrPages, ocrFailed, empty, failedImages: 0 });
 
 beforeEach(() => {
@@ -42,7 +41,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   ipc.exp.mockReset();
   ipc.ocr.mockReset();
-  ipc.langs.mockReset().mockResolvedValue({ tr: true, en: true });
   ipc.listenOcr.mockReset().mockResolvedValue(vi.fn());
   ipc.listenExp.mockReset().mockResolvedValue(vi.fn());
   ipc.confirm.mockReset().mockResolvedValue(true);
@@ -55,7 +53,6 @@ beforeEach(() => {
 
 it("lists the three new converters and their option column", async () => {
   show();
-  await waitFor(() => expect(ipc.langs).toHaveBeenCalled());
   expect(radio("PDF → aranabilir PDF (OCR)")).toBeEnabled();
   expect(radio("PDF → Word")).toBeInTheDocument();
   expect(radio("PDF → metin")).toBeInTheDocument();
@@ -75,7 +72,7 @@ it("lists the three new converters and their option column", async () => {
 });
 
 it("shows the Word note once in the option column, not in the rows", async () => {
-  ipc.exp.mockResolvedValueOnce({ cancelled: false, missingLangs: [], outcomes: [written("D:\\Out\\a.docx"), written("D:\\Out\\b.docx")] });
+  ipc.exp.mockResolvedValueOnce({ cancelled: false, outcomes: [written("D:\\Out\\a.docx"), written("D:\\Out\\b.docx")] });
   show();
   fireEvent.click(radio("PDF → Word"));
   await add("C:\\a.pdf", "C:\\b.pdf");
@@ -89,7 +86,7 @@ it("shows the Word note once in the option column, not in the rows", async () =>
 });
 
 it("reports OCR results, no-password notes and a note for pages that were not recognized (Word)", async () => {
-  ipc.exp.mockResolvedValueOnce({ cancelled: false, missingLangs: ["en"], outcomes: [
+  ipc.exp.mockResolvedValueOnce({ cancelled: false, outcomes: [
     written("D:\\Out\\scan.docx", 3, 2), written("D:\\Out\\enc.docx"), { kind: "failed", code: "corrupt" },
   ] });
   show();
@@ -104,13 +101,12 @@ it("reports OCR results, no-password notes and a note for pages that were not re
   expect(row("enc.pdf")).toHaveTextContent("Çıktıda şifre yok; Word dosyası şifresiz kaydedildi.");
   expect(row("scan.pdf")).not.toHaveTextContent("Çıktıda şifre yok");
   expect(row("bad.pdf")).toHaveClass("is-fail");
-  expect(screen.getByText("İngilizce OCR paketi Windows'ta kurulu değil; Ayarlar → Saat ve dil → Dil bölümünden ekleyebilirsiniz.")).toBeVisible();
   expect(screen.queryByText("Tamamlandı · özgün dosyalar değişmedi")).toBeNull();
   expect(screen.getByText("2 / 3 dosya").parentElement).toHaveTextContent("2 / 3 dosya dönüştürüldü · 1 hata");
 });
 
 it("says the text file has no password and shows the empty-output text for both OCR settings", async () => {
-  ipc.exp.mockResolvedValueOnce({ cancelled: false, missingLangs: [], outcomes: [written("D:\\Out\\enc.txt", 0, 0, true)] });
+  ipc.exp.mockResolvedValueOnce({ cancelled: false, outcomes: [written("D:\\Out\\enc.txt", 0, 0, true)] });
   const { unmount } = show();
   fireEvent.click(radio("PDF → metin"));
   await add("C:\\enc.pdf");
@@ -124,7 +120,7 @@ it("says the text file has no password and shows the empty-output text for both 
   expect(row("enc.pdf")).toHaveTextContent("Metin bulunamadı; taranmış sayfalar için 'Taranmış sayfaları OCR ile tanı'yı açın.");
   unmount();
 
-  ipc.exp.mockResolvedValueOnce({ cancelled: false, missingLangs: [], outcomes: [written("D:\\Out\\scan.docx", 0, 0, true)] });
+  ipc.exp.mockResolvedValueOnce({ cancelled: false, outcomes: [written("D:\\Out\\scan.docx", 0, 0, true)] });
   show();
   fireEvent.click(radio("PDF → Word"));
   await add("C:\\scan.pdf");
@@ -164,8 +160,8 @@ it("shows 'pages not recognized' on a failed row while the batch is still runnin
   expect(row("a.pdf")).not.toHaveTextContent("Beklenmeyen");
 });
 
-it("shows scanned and not-scanned OCR results with the missing-language line", async () => {
-  ipc.ocr.mockResolvedValueOnce({ ...ocrDone, missingLangs: ["tr"], outcomes: [
+it("shows scanned and not-scanned OCR results", async () => {
+  ipc.ocr.mockResolvedValueOnce({ ...ocrDone, outcomes: [
     { kind: "written", path: "D:\\Out\\scan-ocr.pdf", recognized: 2, failed: 1 }, { kind: "noScannedPages" }, { kind: "noScannedPages" },
   ] });
   show();
@@ -181,7 +177,6 @@ it("shows scanned and not-scanned OCR results with the missing-language line", a
   expect(row("text.pdf")).toHaveTextContent("Bu dosyada taranmış sayfa yok.");
   expect(within(row("text.pdf")).getByText("yazılmadı")).toBeVisible();
   expect(screen.getByText("1 / 3 dosya").parentElement).toHaveTextContent("1 / 3 dosya dönüştürüldü · 2 taranmış sayfa yok");
-  expect(screen.getByText(/^Türkçe OCR paketi Windows'ta kurulu değil/)).toBeVisible();
   fireEvent.click(button("Klasörü göster"));
   expect(ipc.folder).toHaveBeenCalledWith("D:\\Out");
 });
@@ -204,7 +199,7 @@ it("asks about signed sources once for the whole OCR batch and never for Word or
 });
 
 it("does not ask about signed sources for Word output", async () => {
-  ipc.exp.mockResolvedValueOnce({ cancelled: false, missingLangs: [], outcomes: [written("D:\\Out\\a-signed.docx")] });
+  ipc.exp.mockResolvedValueOnce({ cancelled: false, outcomes: [written("D:\\Out\\a-signed.docx")] });
   show();
   fireEvent.click(radio("PDF → Word"));
   await add("C:\\a-signed.pdf");
@@ -212,23 +207,6 @@ it("does not ask about signed sources for Word output", async () => {
   fireEvent.click(button("Dönüştür"));
   await screen.findByText("Tamam");
   expect(ipc.confirm).not.toHaveBeenCalled();
-});
-
-it("dims the OCR row and disables the OCR switch when no OCR language is installed", async () => {
-  ipc.langs.mockResolvedValue({ tr: false, en: false });
-  ipc.exp.mockResolvedValueOnce({ cancelled: false, missingLangs: [], outcomes: [written("D:\\Out\\a.docx")] });
-  show();
-  expect(await screen.findByText("Kurulu OCR dili yok; Windows Ayarlar'dan dil ekleyin.")).toBeVisible();
-  expect(radio("PDF → aranabilir PDF (OCR)")).toBeDisabled();
-  fireEvent.click(radio("PDF → Word"));
-  expect(ocrSwitch()).toBeDisabled();
-  expect(ocrSwitch()).toHaveAttribute("aria-checked", "false");
-  expect(screen.getByText("Kurulu OCR dili olmadığı için kapalı.")).toBeVisible();
-  await add("C:\\a.pdf");
-  await waitFor(() => expect(button("Dönüştür")).toBeEnabled());
-  fireEvent.click(button("Dönüştür"));
-  await screen.findByText("Tamam");
-  expect(ipc.exp.mock.lastCall![0].ocr).toBe(false);
 });
 
 it("uses English texts and output names", async () => {
@@ -285,7 +263,7 @@ it("shows a job error as a notice and keeps the files", async () => {
   await add("C:\\a.pdf");
   await waitFor(() => expect(button("Dönüştür")).toBeEnabled());
   fireEvent.click(button("Dönüştür"));
-  await waitFor(() => expect(onNotice).toHaveBeenCalledWith(expect.stringContaining("OCR dili yok"), { kind: "error" }));
+  await waitFor(() => expect(onNotice).toHaveBeenCalledWith(expect.stringContaining("Metin tanıma başlatılamadı"), { kind: "error" }));
   expect(button("Dönüştür")).toBeEnabled();
 });
 
@@ -408,7 +386,7 @@ it("the single-file total is indeterminate before the first file starts", async 
 });
 
 it("sends the password of an unlocked encrypted PDF to the Word export job", async () => {
-  ipc.exp.mockResolvedValueOnce({ cancelled: false, missingLangs: [], outcomes: [written("D:\\Out\\ok.docx")] });
+  ipc.exp.mockResolvedValueOnce({ cancelled: false, outcomes: [written("D:\\Out\\ok.docx")] });
   show();
   fireEvent.click(radio("PDF → Word"));
   await add("C:\\locked.pdf", "C:\\ok.pdf", "C:\\locked2.pdf");
@@ -425,7 +403,7 @@ it("sends the password of an unlocked encrypted PDF to the Word export job", asy
 });
 
 it("no longer offers a password form on a locked row once the job is finished", async () => {
-  ipc.exp.mockResolvedValueOnce({ cancelled: false, missingLangs: [], outcomes: [written("D:\\Out\\ok.docx")] });
+  ipc.exp.mockResolvedValueOnce({ cancelled: false, outcomes: [written("D:\\Out\\ok.docx")] });
   show();
   fireEvent.click(radio("PDF → Word"));
   await add("C:\\ok.pdf", "C:\\locked.pdf");
@@ -451,28 +429,6 @@ it("does not show a file without scanned pages as converted while the job runs",
   expect(screen.getByText("0 / 2 dosya").parentElement).toHaveTextContent("0 / 2 dosya dönüştürüldü");
 });
 
-it("keeps the empty-output line short when no OCR language is installed", async () => {
-  ipc.langs.mockResolvedValue({ tr: false, en: false });
-  ipc.exp.mockResolvedValueOnce({ cancelled: false, missingLangs: [], outcomes: [written("D:\\Out\\a.docx", 0, 0, true)] });
-  show();
-  await screen.findByText("Kurulu OCR dili yok; Windows Ayarlar'dan dil ekleyin.");
-  fireEvent.click(radio("PDF → Word"));
-  await add("C:\\a.pdf");
-  await waitFor(() => expect(button("Dönüştür")).toBeEnabled());
-  fireEvent.click(button("Dönüştür"));
-  await screen.findByText("Tamam");
-  expect(row("a.pdf")).toHaveTextContent(/Metin bulunamadı\.$/);
-  expect(row("a.pdf")).not.toHaveTextContent("açın");
-});
-
-it("links the faint OCR row to its explanation", async () => {
-  ipc.langs.mockResolvedValue({ tr: false, en: false });
-  show();
-  const warn = await screen.findByText("Kurulu OCR dili yok; Windows Ayarlar'dan dil ekleyin.");
-  expect(radio("PDF → aranabilir PDF (OCR)")).toHaveAccessibleDescription("Kurulu OCR dili yok; Windows Ayarlar'dan dil ekleyin.");
-  expect(warn.closest(".cv-type-warn")).not.toBeNull();
-});
-
 it("reports the busy notice for a busy gate and for a busy backend", async () => {
   const gate = { current: true };
   show({}, gate);
@@ -491,7 +447,7 @@ it("reports the busy notice for a busy gate and for a busy backend", async () =>
 });
 
 it("writes next to the source (no output folder) in source-folder mode", async () => {
-  ipc.exp.mockResolvedValue({ cancelled: false, missingLangs: [], outcomes: [written("C:\\src\\a.docx")] });
+  ipc.exp.mockResolvedValue({ cancelled: false, outcomes: [written("C:\\src\\a.docx")] });
   ipc.ocr.mockResolvedValue({ ...ocrDone, outcomes: [] });
   const { unmount } = show({ outputMode: "source" });
   fireEvent.click(radio("PDF → Word"));
@@ -513,7 +469,7 @@ it("writes next to the source (no output folder) in source-folder mode", async (
 });
 
 it("locks the type list, Dosya ekle and row reordering after finishing", async () => {
-  ipc.exp.mockResolvedValueOnce({ cancelled: false, missingLangs: [], outcomes: [written("D:\\Out\\a.docx"), written("D:\\Out\\b.docx")] });
+  ipc.exp.mockResolvedValueOnce({ cancelled: false, outcomes: [written("D:\\Out\\a.docx"), written("D:\\Out\\b.docx")] });
   show();
   fireEvent.click(radio("PDF → Word"));
   await add("C:\\a.pdf", "C:\\b.pdf");
@@ -551,7 +507,7 @@ it("hides the draft note before a run", async () => {
 });
 
 it("'Yeni dönüştürme' empties the list, keeps type, options and folder, and a second run works", async () => {
-  ipc.exp.mockResolvedValue({ cancelled: false, missingLangs: [], outcomes: [written("D:\\Out\\a.txt")] });
+  ipc.exp.mockResolvedValue({ cancelled: false, outcomes: [written("D:\\Out\\a.txt")] });
   show();
   fireEvent.click(radio("PDF → metin"));
   await add("C:\\a.pdf");

@@ -1,6 +1,6 @@
 use super::detect::{classify_page, scan_like, PageScan};
 use super::fake::FakeBackend;
-use super::{OcrBackend, OcrLangs, OcrLine, OcrPage, OcrWord};
+use super::{OcrBackend, OcrLine, OcrPage, OcrWord};
 use crate::Document;
 use crate::{CoreError, DocWorker, SaveTarget};
 use mupdf::pdf::PdfDocument;
@@ -12,8 +12,12 @@ use std::sync::{
 };
 
 pub(crate) fn fixture(stream: &str, count: usize) -> Vec<u8> {
+    fixture_pages(&vec![stream; count])
+}
+
+pub(crate) fn fixture_pages(streams: &[&str]) -> Vec<u8> {
     let mut doc = PdfDocument::new();
-    for _ in 0..count {
+    for stream in streams {
         let page = doc.new_page((200., 300.)).unwrap();
         let mut page = page.object();
         let mut resources = doc.new_dict().unwrap();
@@ -232,24 +236,18 @@ fn fake() -> FakeBackend {
     }
 }
 
-const LANGS: OcrLangs = OcrLangs {
-    tr: true,
-    en: false,
-};
-
 #[test]
 fn run_ocr_twice_touches_nothing_the_second_time() {
     let (_dir, worker) = scan_worker(2);
     assert!(worker.has_scanned_pages().unwrap());
     assert_eq!(worker.scanned_pages().unwrap(), [0, 1]);
     let first = worker
-        .run_ocr(&fake(), LANGS, Arc::default(), |_| {})
+        .run_ocr(&fake(), Arc::default(), |_| {})
         .unwrap();
     assert_eq!((first.recognized, first.total, first.failed), (2, 2, 0));
-    assert_eq!(first.missing_langs, [super::OcrLang::En]);
     let keys = worker.info().keys;
     let second = worker
-        .run_ocr(&fake(), LANGS, Arc::default(), |_| {})
+        .run_ocr(&fake(), Arc::default(), |_| {})
         .unwrap();
     assert_eq!((second.recognized, second.total, second.failed), (0, 0, 0));
     assert_eq!(worker.info().keys, keys);
@@ -264,7 +262,7 @@ fn run_ocr_is_one_undo_step_and_undo_restores_bytes() {
     let original = std::fs::read(worker.path()).unwrap();
     let before = worker.info();
     worker
-        .run_ocr(&fake(), LANGS, Arc::default(), |_| {})
+        .run_ocr(&fake(), Arc::default(), |_| {})
         .unwrap();
     let after = worker.info();
     assert_ne!(before.keys, after.keys);
@@ -283,7 +281,7 @@ fn run_ocr_dropped_history_when_over_backup_limit() {
     let (_dir, worker) = scan_worker(1);
     worker.set_backup_limit_for_tests(1);
     let out = worker
-        .run_ocr(&fake(), LANGS, Arc::default(), |_| {})
+        .run_ocr(&fake(), Arc::default(), |_| {})
         .unwrap();
     assert!(out.dropped_history);
     assert_eq!(out.recognized, 1);
@@ -295,7 +293,7 @@ fn run_ocr_dropped_history_when_over_backup_limit() {
 fn search_finds_ocr_text_case_insensitively() {
     let (_dir, worker) = scan_worker(1);
     worker
-        .run_ocr(&fake(), LANGS, Arc::default(), |_| {})
+        .run_ocr(&fake(), Arc::default(), |_| {})
         .unwrap();
     assert_eq!(worker.search("İğne", 0, 1, 10).unwrap().len(), 1);
 }
@@ -306,7 +304,7 @@ impl<F> OcrBackend for Backend<F>
 where
     F: Fn(&[u8], u32, u32) -> Result<OcrPage, CoreError> + Send,
 {
-    fn recognize(&self, pixels: &[u8], width: u32, height: u32) -> Result<OcrPage, CoreError> {
+    fn recognize(&self, pixels: &[u8], width: u32, height: u32, _: &std::sync::atomic::AtomicBool) -> Result<OcrPage, CoreError> {
         (self.0)(pixels, width, height)
     }
 
@@ -327,7 +325,7 @@ fn run_ocr_uses_view_rotation() {
         Ok(words("rotated"))
     });
     worker
-        .run_ocr(&backend, LANGS, Arc::default(), |_| {})
+        .run_ocr(&backend, Arc::default(), |_| {})
         .unwrap();
     let hits = worker.search("rotated", 0, 1, 10).unwrap();
     assert_eq!(hits.len(), 1);
@@ -340,13 +338,13 @@ fn run_ocr_failed_page_counts_and_continues() {
     let count = std::sync::atomic::AtomicU32::new(0);
     let backend = Backend(|_: &[u8], _, _| {
         if count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
-            Err(CoreError::OcrUnavailable)
+            Err(CoreError::Internal("x".into()))
         } else {
             Ok(words("second"))
         }
     });
     let result = worker
-        .run_ocr(&backend, LANGS, Arc::default(), |_| {})
+        .run_ocr(&backend, Arc::default(), |_| {})
         .unwrap();
     assert_eq!((result.recognized, result.total, result.failed), (1, 2, 1));
     assert_eq!(worker.search("second", 0, 2, 10).unwrap()[0].page, 1);
@@ -365,7 +363,7 @@ fn edits_and_save_refused_while_ocr_runs() {
         Ok(words("readable"))
     });
     worker
-        .run_ocr(&backend, LANGS, Arc::default(), |_| {})
+        .run_ocr(&backend, Arc::default(), |_| {})
         .unwrap();
     assert!(worker.undo().unwrap().is_some());
 }
@@ -391,7 +389,7 @@ fn renders_continue_while_ocr_runs() {
         Ok(words("readable"))
     });
     worker
-        .run_ocr(&backend, LANGS, Arc::default(), |_| {})
+        .run_ocr(&backend, Arc::default(), |_| {})
         .unwrap();
 }
 
@@ -498,7 +496,7 @@ fn run_ocr_multi_source_document() {
         assert_eq!(worker.pages().unwrap()[1].rotation, 90);
     };
     let result = worker
-        .run_ocr(&fake(), LANGS, Arc::default(), |_| {})
+        .run_ocr(&fake(), Arc::default(), |_| {})
         .unwrap();
     assert_eq!((result.recognized, result.total, result.failed), (2, 2, 0));
     assert!(worker
@@ -570,7 +568,7 @@ fn run_ocr_cancel_keeps_finished_pages_and_finishes_font() {
     let cancel = Arc::<std::sync::atomic::AtomicBool>::default();
     let mut updates = Vec::new();
     let out = worker
-        .run_ocr(&fake(), LANGS, cancel.clone(), |progress| {
+        .run_ocr(&fake(), cancel.clone(), |progress| {
             updates.push((progress.done, progress.total));
             if progress.done == 1 {
                 cancel.store(true, Ordering::Relaxed);
@@ -598,13 +596,13 @@ fn closing_worker_cancels_ocr_and_refuses_late_start() {
         Ok(words("closed"))
     });
     let out = worker
-        .run_ocr(&backend, LANGS, Arc::default(), |_| {})
+        .run_ocr(&backend, Arc::default(), |_| {})
         .unwrap();
     assert!(out.cancelled);
     assert_eq!(out.recognized, 0);
     assert_eq!(
         worker
-            .run_ocr(&fake(), LANGS, Arc::default(), |_| {})
+            .run_ocr(&fake(), Arc::default(), |_| {})
             .unwrap_err(),
         CoreError::Cancelled
     );
@@ -619,7 +617,7 @@ fn remove_ocr_word(fill: crate::Fill) {
     };
     assert_eq!(
         worker
-            .run_ocr(&backend, LANGS, Arc::default(), |_| {})
+            .run_ocr(&backend, Arc::default(), |_| {})
             .unwrap()
             .recognized,
         1
@@ -707,7 +705,7 @@ fn blank_pages_count_as_recognized_not_failed() {
         })
     });
     let out = worker
-        .run_ocr(&backend, LANGS, Arc::default(), |_| {})
+        .run_ocr(&backend, Arc::default(), |_| {})
         .unwrap();
     assert_eq!((out.recognized, out.total, out.failed), (3, 3, 0));
     assert!(!worker.has_scanned_pages().unwrap());
@@ -721,7 +719,7 @@ fn all_blank_run_remembers_pages_without_text_or_fonts() {
     let (dir, worker) = scan_worker(2);
     let before = worker.render(0, 1., 0).unwrap();
     let out = worker
-        .run_ocr(&Backend(|_: &[u8], _, _| Ok(blank())), LANGS, Arc::default(), |_| {})
+        .run_ocr(&Backend(|_: &[u8], _, _| Ok(blank())), Arc::default(), |_| {})
         .unwrap();
     assert_eq!((out.recognized, out.total, out.failed), (2, 2, 0));
     assert!(!out.dropped_history);
@@ -732,7 +730,7 @@ fn all_blank_run_remembers_pages_without_text_or_fonts() {
     let reopened = DocWorker::spawn(path.clone(), None).unwrap();
     assert!(!reopened.has_scanned_pages().unwrap());
     let out = reopened
-        .run_ocr(&Backend(|_: &[u8], _, _| panic!("boş sayfa yeniden tanınmamalı")), LANGS, Arc::default(), |_| {})
+        .run_ocr(&Backend(|_: &[u8], _, _| panic!("boş sayfa yeniden tanınmamalı")), Arc::default(), |_| {})
         .unwrap();
     assert_eq!((out.recognized, out.total, out.failed), (0, 0, 0));
     let bytes = std::fs::read(path).unwrap();
@@ -758,7 +756,7 @@ fn set_rotate(bytes: &[u8], rotate: i32) -> Vec<u8> {
 fn blank_marked_worker() -> (TestDir, DocWorker) {
     let (dir, worker) = scan_worker(1);
     let out = worker
-        .run_ocr(&Backend(|_: &[u8], _, _| Ok(blank())), LANGS, Arc::default(), |_| {})
+        .run_ocr(&Backend(|_: &[u8], _, _| Ok(blank())), Arc::default(), |_| {})
         .unwrap();
     assert_eq!(out.recognized, 1);
     assert!(!worker.has_scanned_pages().unwrap());
@@ -777,7 +775,7 @@ fn blank_marker_is_ignored_after_view_rotation() {
         calls.fetch_add(1, Ordering::Relaxed);
         Ok(words("ters"))
     });
-    let out = worker.run_ocr(&backend, LANGS, Arc::default(), |_| {}).unwrap();
+    let out = worker.run_ocr(&backend, Arc::default(), |_| {}).unwrap();
     assert_eq!((out.recognized, out.total, calls.load(Ordering::Relaxed)), (1, 1, 1));
     assert!(!worker.has_scanned_pages().unwrap());
 }
@@ -822,7 +820,7 @@ fn redaction_on_blank_marked_page_drops_marker_and_keeps_other_content() {
 "), 1)).unwrap();
     let worker = DocWorker::spawn(path, None).unwrap();
     worker
-        .run_ocr(&Backend(|_: &[u8], _, _| Ok(blank())), LANGS, Arc::default(), |_| {})
+        .run_ocr(&Backend(|_: &[u8], _, _| Ok(blank())), Arc::default(), |_| {})
         .unwrap();
     assert!(!worker.has_scanned_pages().unwrap());
     let before = worker.render(0, 1., 0).unwrap();
@@ -859,12 +857,12 @@ fn second_blank_marker_does_not_shadow_the_first_after_rotation() {
     pages[0].rotation = 180;
     worker.apply(pages).unwrap();
     let blank_backend = Backend(|_: &[u8], _, _| Ok(blank()));
-    let out = worker.run_ocr(&blank_backend, LANGS, Arc::default(), |_| {}).unwrap();
+    let out = worker.run_ocr(&blank_backend, Arc::default(), |_| {}).unwrap();
     assert_eq!(out.recognized, 1);
     assert!(!worker.has_scanned_pages().unwrap());
     // Üçüncü çalıştırma hiçbir sayfaya dokunmaz: 0 ve 180 işaretlerinden ikincisi de okunur.
     let out = worker
-        .run_ocr(&Backend(|_: &[u8], _, _| panic!("yeniden tanınmamalı")), LANGS, Arc::default(), |_| {})
+        .run_ocr(&Backend(|_: &[u8], _, _| panic!("yeniden tanınmamalı")), Arc::default(), |_| {})
         .unwrap();
     assert_eq!((out.recognized, out.total), (0, 0));
     let path = dir.0.join("two-markers.pdf");
@@ -882,7 +880,7 @@ fn blank_marker_rotation_is_normalised_without_overflow() {
     pages[0].rotation = 90;
     worker.apply(pages).unwrap();
     worker
-        .run_ocr(&Backend(|_: &[u8], _, _| Ok(blank())), LANGS, Arc::default(), |_| {})
+        .run_ocr(&Backend(|_: &[u8], _, _| Ok(blank())), Arc::default(), |_| {})
         .unwrap();
     assert!(!worker.has_scanned_pages().unwrap());
     let out = dir.0.join("huge-saved.pdf");
@@ -921,7 +919,7 @@ fn blank_marker_stores_negative_source_rotate_plus_view_rotation() {
     pages[0].rotation = 180;
     worker.apply(pages).unwrap();
     worker
-        .run_ocr(&Backend(|_: &[u8], _, _| Ok(blank())), LANGS, Arc::default(), |_| {})
+        .run_ocr(&Backend(|_: &[u8], _, _| Ok(blank())), Arc::default(), |_| {})
         .unwrap();
     let out = dir.0.join("neg-saved.pdf");
     worker.save(SaveTarget::As(out.clone())).unwrap();
@@ -972,7 +970,7 @@ fn recovery_write_during_ocr_succeeds_without_uncommitted_pages() {
         Ok(words("iğne"))
     });
     let out = worker
-        .run_ocr(&backend, LANGS, Arc::default(), |_| {})
+        .run_ocr(&backend, Arc::default(), |_| {})
         .unwrap();
     assert_eq!(out.recognized, 2);
     let recovery = Document::open(&target, None).unwrap();
@@ -997,7 +995,7 @@ fn closing_during_ocr_writes_no_source_copy() {
             Ok(words("kapandı"))
         });
         let out = worker
-            .run_ocr(&backend, LANGS, Arc::default(), |_| {})
+            .run_ocr(&backend, Arc::default(), |_| {})
             .unwrap();
         // İlk sayfa hazırdı; kapanışta yine de mühürlenmez ve geçmişe girmez.
         assert!(out.cancelled);
@@ -1014,12 +1012,12 @@ fn panic_in_recognition_releases_the_ocr_lock() {
     let (_dir, worker) = scan_worker(1);
     let boom = Backend(|_: &[u8], _, _| -> Result<OcrPage, CoreError> { panic!("deneme") });
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        worker.run_ocr(&boom, LANGS, Arc::default(), |_| {})
+        worker.run_ocr(&boom, Arc::default(), |_| {})
     }));
     assert!(result.is_err());
     assert!(worker.undo().unwrap().is_none());
     let out = worker
-        .run_ocr(&fake(), LANGS, Arc::default(), |_| {})
+        .run_ocr(&fake(), Arc::default(), |_| {})
         .unwrap();
     assert_eq!(out.recognized, 1);
 }
@@ -1033,7 +1031,7 @@ fn text_only_erase_right_after_ocr_without_saving() {
         max_dimension: 300,
     };
     worker
-        .run_ocr(&backend, LANGS, Arc::default(), |_| {})
+        .run_ocr(&backend, Arc::default(), |_| {})
         .unwrap();
     let rect = worker.search(secret, 0, 1, 10).unwrap()[0].rects[0];
     let before = worker.render(0, 1., 0).unwrap();
@@ -1089,7 +1087,7 @@ fn scan_layer_matches_ink_on_a_skewed_page() {
             max_dimension: 300,
         };
         let out = worker
-            .run_ocr(&backend, LANGS, Arc::default(), |_| {})
+            .run_ocr(&backend, Arc::default(), |_| {})
             .unwrap();
         assert_eq!(out.recognized, 1, "{angle}°");
         let hit = worker.search("iğne", 0, 1, 10).unwrap()[0].rects[0];
@@ -1175,10 +1173,10 @@ fn opening_query_is_fast_on_a_300_page_text_pdf_with_forms() {
 #[test]
 fn live_turkish_ocr_job_finds_word_after_save_and_reopen() {
     use super::tests::real::{backend_for, render_line, PAGE_SIZE, TURKISH};
-    let langs = super::ocr_languages().unwrap();
+    let tr = super::ocr_languages().unwrap().tr;
     let Some(backend) = backend_for(
         "live_turkish_ocr_job_finds_word_after_save_and_reopen",
-        langs.preferred().filter(|lang| *lang == super::OcrLang::Tr),
+        tr.then_some(super::OcrLang::Tr),
     ) else {
         return;
     };
@@ -1207,7 +1205,7 @@ fn live_turkish_ocr_job_finds_word_after_save_and_reopen() {
     let worker = DocWorker::spawn(input, None).unwrap();
     assert_eq!(
         worker
-            .run_ocr(&*backend, langs, Arc::default(), |_| {})
+            .run_ocr(&*backend, Arc::default(), |_| {})
             .unwrap()
             .recognized,
         1

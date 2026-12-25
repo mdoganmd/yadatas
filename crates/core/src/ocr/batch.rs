@@ -1,4 +1,4 @@
-use super::{OcrBackend, OcrLang, OcrLangs, OcrOutcome};
+use super::OcrBackend;
 use crate::batch_compress::PdfInput;
 use crate::convert::path_stem;
 use crate::names::unique_path_with_extension;
@@ -41,18 +41,16 @@ pub enum OcrBatchProgress<'a> {
 pub struct OcrBatchResult {
     pub outcomes: Vec<OcrFileOutcome>,
     pub cancelled: bool,
-    pub missing_langs: Vec<OcrLang>,
 }
 
 pub fn ocr_pdfs(
     inputs: Vec<PdfInput>,
     dir: Option<&Path>,
     backend: &dyn OcrBackend,
-    langs: OcrLangs,
     cancel: &Arc<AtomicBool>,
     emit: impl FnMut(OcrBatchProgress<'_>),
 ) -> OcrBatchResult {
-    ocr_pdfs_with(inputs, dir, backend, langs, cancel, #[cfg(test)] Arc::new(|_, _| {}), emit)
+    ocr_pdfs_with(inputs, dir, backend, cancel, #[cfg(test)] Arc::new(|_, _| {}), emit)
 }
 
 /// `verifying` (yalnız testlerde): çıktı doğrulanırken işçiden çağrılır (yayımlama yarışını kurmak için).
@@ -60,7 +58,6 @@ fn ocr_pdfs_with(
     inputs: Vec<PdfInput>,
     dir: Option<&Path>,
     backend: &dyn OcrBackend,
-    langs: OcrLangs,
     cancel: &Arc<AtomicBool>,
     #[cfg(test)] verifying: VerifyHook,
     mut emit: impl FnMut(OcrBatchProgress<'_>),
@@ -68,7 +65,6 @@ fn ocr_pdfs_with(
     let mut result = OcrBatchResult {
         outcomes: Vec::with_capacity(inputs.len()),
         cancelled: false,
-        missing_langs: OcrOutcome::with_languages(langs).missing_langs,
     };
     for (file, input) in inputs.into_iter().enumerate() {
         if cancel.load(Relaxed) {
@@ -76,7 +72,7 @@ fn ocr_pdfs_with(
             return result;
         }
         emit(OcrBatchProgress::Started { file });
-        let outcome = match ocr_one(input, dir, backend, langs, cancel, #[cfg(test)] &verifying, |done, total| {
+        let outcome = match ocr_one(input, dir, backend, cancel, #[cfg(test)] &verifying, |done, total| {
             emit(OcrBatchProgress::Page { file, done, total });
         }) {
             Ok(outcome) => outcome,
@@ -101,7 +97,6 @@ fn ocr_one(
     input: PdfInput,
     dir: Option<&Path>,
     backend: &dyn OcrBackend,
-    langs: OcrLangs,
     cancel: &Arc<AtomicBool>,
     #[cfg(test)] verifying: &VerifyHook,
     mut page: impl FnMut(u32, u32),
@@ -113,7 +108,7 @@ fn ocr_one(
     let source = input.path.clone();
     let worker = DocWorker::spawn(input.path, input.password)?;
     // İşin iptal bayrağı doğrudan işçiye verilir: sınıflandırma dahil her denetim onu görür.
-    let outcome = worker.run_ocr(backend, langs, cancel.clone(), |progress| {
+    let outcome = worker.run_ocr(backend, cancel.clone(), |progress| {
         page(progress.done, progress.total)
     })?;
     // Yarım kalan dosya yazılmaz (belge içi OCR'dan farklı).
@@ -151,12 +146,12 @@ mod tests {
     use super::super::job_tests::{fixture, SCAN, TEXT};
     use super::super::{OcrLine, OcrPage, OcrWord};
     use super::*;
+    use crate::export_text::{export_pdfs, ExportFileOutcome, TextExport};
     use crate::workspace::Workspace;
     use mupdf::pdf::document::{Encryption, PdfWriteOptions, Permission};
     use mupdf::pdf::PdfDocument;
     use std::sync::atomic::AtomicU32;
 
-    const LANGS: OcrLangs = OcrLangs { tr: true, en: false };
 
     struct TestDir(PathBuf);
     impl TestDir {
@@ -207,7 +202,7 @@ mod tests {
 
     struct Failing;
     impl OcrBackend for Failing {
-        fn recognize(&self, _: &[u8], _: u32, _: u32) -> Result<OcrPage, CoreError> {
+        fn recognize(&self, _: &[u8], _: u32, _: u32, _: &std::sync::atomic::AtomicBool) -> Result<OcrPage, CoreError> {
             Err(CoreError::OcrUnavailable)
         }
         fn max_dimension(&self) -> u32 {
@@ -218,9 +213,9 @@ mod tests {
     /// Tanıma çağrılarını sayar (iptalin işçiye ulaştığını göstermek için).
     struct Counting(std::sync::atomic::AtomicUsize);
     impl OcrBackend for Counting {
-        fn recognize(&self, image: &[u8], w: u32, h: u32) -> Result<OcrPage, CoreError> {
+        fn recognize(&self, image: &[u8], w: u32, h: u32, cancel: &std::sync::atomic::AtomicBool) -> Result<OcrPage, CoreError> {
             self.0.fetch_add(1, Relaxed);
-            fake().recognize(image, w, h)
+            fake().recognize(image, w, h, cancel)
         }
         fn max_dimension(&self) -> u32 {
             300
@@ -228,7 +223,7 @@ mod tests {
     }
 
     fn run(inputs: Vec<PdfInput>, dir: Option<&Path>) -> OcrBatchResult {
-        ocr_pdfs(inputs, dir, &fake(), LANGS, &Arc::new(AtomicBool::new(false)), |_| {})
+        ocr_pdfs(inputs, dir, &fake(), &Arc::new(AtomicBool::new(false)), |_| {})
     }
 
     fn found(path: &Path) -> usize {
@@ -253,7 +248,6 @@ mod tests {
                 failed: 0
             }]
         );
-        assert_eq!(first.missing_langs, [OcrLang::En]);
         assert_eq!(found(&dir.0.join("scan-ocr.pdf")), 1);
         // Var olan çıktı yerinde kalır, yenisi " (2)" adını alır.
         let existing = std::fs::read(dir.0.join("scan-ocr.pdf")).unwrap();
@@ -339,7 +333,6 @@ mod tests {
             vec![input(&first)],
             Some(&dir.0),
             &backend,
-            LANGS,
             &cancel,
             |progress| {
                 if matches!(progress, OcrBatchProgress::Page { done: 1, .. }) {
@@ -361,7 +354,7 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let backend = Counting(Default::default());
         // İlk olay `total == 0` ("hazırlanıyor"): sınıflandırma başlamadan iptal.
-        let result = ocr_pdfs(vec![input(&source)], Some(&dir.0), &backend, LANGS, &cancel, |progress| {
+        let result = ocr_pdfs(vec![input(&source)], Some(&dir.0), &backend, &cancel, |progress| {
             if matches!(progress, OcrBatchProgress::Page { done: 0, total: 0, .. }) {
                 cancel.store(true, Relaxed);
             }
@@ -382,7 +375,6 @@ mod tests {
             vec![input(&source)],
             Some(&dir.0),
             &fake(),
-            LANGS,
             &cancel,
             Arc::new(move |_, _| flag.store(true, Relaxed)),
             |_| {},
@@ -403,7 +395,6 @@ mod tests {
             vec![input(&source)],
             Some(&dir.0),
             &fake(),
-            LANGS,
             &cancel,
             Arc::new(move |done, total| {
                 if done == total {
@@ -424,7 +415,7 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker = DocWorker::spawn(source, None).unwrap();
         let outcome = worker
-            .run_ocr(&fake(), LANGS, cancel.clone(), |progress| {
+            .run_ocr(&fake(), cancel.clone(), |progress| {
                 if progress.total == 0 {
                     cancel.store(true, Relaxed);
                 }
@@ -441,7 +432,7 @@ mod tests {
         let source = dir.file("scan.pdf", &fixture(SCAN, 1));
         let cancel = Arc::new(AtomicBool::new(false));
         // Dosya yazıldıktan sonra (son girdi) iptal.
-        let result = ocr_pdfs(vec![input(&source)], Some(&dir.0), &fake(), LANGS, &cancel, |progress| {
+        let result = ocr_pdfs(vec![input(&source)], Some(&dir.0), &fake(), &cancel, |progress| {
             if matches!(progress, OcrBatchProgress::Finished { .. }) {
                 cancel.store(true, Relaxed);
             }
@@ -462,7 +453,6 @@ mod tests {
             vec![input(&source)],
             Some(&dir.0),
             &fake(),
-            LANGS,
             &Arc::new(AtomicBool::new(false)),
             Arc::new(move |_, _| {
                 if !hook_taken.exists() {
@@ -521,11 +511,67 @@ mod tests {
             vec![input(&source)],
             Some(&dir.0),
             &Failing,
-            LANGS,
             &Arc::new(AtomicBool::new(false)),
             |_| {},
         );
-        assert_eq!(result.outcomes, [OcrFileOutcome::NoneRecognized { failed: 2 }]);
+        assert_eq!(result.outcomes, [OcrFileOutcome::Failed(CoreError::OcrUnavailable)]);
         assert_eq!(dir.count(), 1);
+    }
+
+    /// İlk `left` sayfayı tanır, sonra motor tükenir.
+    struct Exhausting(std::sync::atomic::AtomicUsize, std::sync::atomic::AtomicUsize);
+    impl OcrBackend for Exhausting {
+        fn recognize(&self, image: &[u8], w: u32, h: u32, cancel: &AtomicBool) -> Result<OcrPage, CoreError> {
+            self.1.fetch_add(1, Relaxed);
+            self.0.try_update(Relaxed, Relaxed, |left| left.checked_sub(1)).map_err(|_| CoreError::OcrUnavailable)?;
+            fake().recognize(image, w, h, cancel)
+        }
+        fn max_dimension(&self) -> u32 {
+            300
+        }
+    }
+
+    fn exhausting(left: usize) -> Exhausting {
+        Exhausting(left.into(), 0.into())
+    }
+
+    #[test]
+    fn exhausted_engine_stops_asking_and_leaves_an_unread_document_unchanged() {
+        let dir = TestDir::new();
+        let source = dir.file("scan.pdf", &fixture(SCAN, 3));
+        let worker = DocWorker::spawn(source.clone(), None).unwrap();
+        let (keys, backend) = (worker.info().keys, exhausting(0));
+        assert_eq!(worker.run_ocr(&backend, Arc::default(), |_| {}).unwrap_err(), CoreError::OcrUnavailable);
+        assert_eq!(backend.1.load(Relaxed), 1);
+        assert_eq!(worker.info().keys, keys);
+        assert!(!worker.info().can_undo);
+        // Yarım iş bırakılmadı: yeni tanıma başlayabilir.
+        assert_eq!(worker.run_ocr(&fake(), Arc::default(), |_| {}).unwrap().recognized, 3);
+
+        let worker = DocWorker::spawn(source, None).unwrap();
+        let backend = exhausting(1);
+        let outcome = worker.run_ocr(&backend, Arc::default(), |_| {}).unwrap();
+        assert_eq!((outcome.recognized, outcome.failed, outcome.total), (1, 2, 3));
+        assert_eq!(backend.1.load(Relaxed), 2);
+        assert_eq!(worker.search("iğne", 0, 3, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn exhausted_engine_ends_batch_and_export_with_its_code() {
+        let dir = TestDir::new();
+        let inputs = |dir: &TestDir| ["a.pdf", "b.pdf", "c.pdf"].map(|name| input(&dir.file(name, &fixture(SCAN, 2)))).into();
+        let backend = exhausting(1);
+        let result = ocr_pdfs(inputs(&dir), Some(&dir.0), &backend, &Arc::default(), |_| {});
+        assert!(matches!(&result.outcomes[0], OcrFileOutcome::Written { recognized: 1, failed: 1, .. }));
+        assert_eq!(result.outcomes[1..], [0, 0].map(|_| OcrFileOutcome::Failed(CoreError::OcrUnavailable)));
+        assert_eq!(dir.count(), 4);
+
+        let dir = TestDir::new();
+        for kind in [TextExport::Txt, TextExport::Docx] {
+            let result = export_pdfs(inputs(&dir), kind, Some(&dir.0), Some(&exhausting(0)), &Arc::default(), |_| {});
+            assert!(result.outcomes.iter().all(|o| *o == ExportFileOutcome::Failed(CoreError::OcrUnavailable)), "{:?}", result.outcomes);
+        }
+        // Yalnız kaynaklar: metinsiz dosya yazılmaz.
+        assert_eq!(dir.count(), 3);
     }
 }

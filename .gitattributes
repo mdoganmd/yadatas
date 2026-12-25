@@ -3,3 +3,6 @@
 
 # 5B Markdown fikstürleri: bayt bayt korunur (CRLF, BOM, Windows-1254)
 tests/fixtures/md5b/** -text
+
+# Tesseract dil verisi ikilidir
+*.traineddata binary

@@ -6,10 +6,10 @@ use pdf_core::{ImageId, SizePt};
 use tauri::{AppHandle, Manager, State};
 
 #[tauri::command]
-pub async fn page_text(sessions: State<'_, Sessions>, doc_id: u32, index: u32) -> Result<Vec<TextLineDto>, ErrorDto> {
+pub async fn page_text(sessions: State<'_, Sessions>, doc_id: u32, index: u32, include_ocr: Option<bool>) -> Result<Vec<TextLineDto>, ErrorDto> {
     let worker = sessions.get(doc_id)?;
     blocking(move || {
-        Ok(worker.page_text(index)?.into_iter().map(|line| TextLineDto {
+        Ok(worker.page_text_with(index, include_ocr.unwrap_or(false))?.into_iter().map(|line| TextLineDto {
             chars: line.chars.into_iter().map(|ch| TextCharDto { c: ch.c, quad: ch.quad.into() }).collect(),
         }).collect())
     }).await

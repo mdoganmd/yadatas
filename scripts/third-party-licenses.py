@@ -34,6 +34,8 @@ MUPDF_LIBS = [
     ("Brotli", "MIT", ["thirdparty/brotli/LICENSE"]),
     ("cmark-gfm", "BSD-2-Clause and MIT, see its COPYING", ["thirdparty/cmark-gfm/COPYING"]),
     ("extract (MuPDF docx output)", "AGPL-3.0-or-later", ["thirdparty/extract/COPYING"]),
+    ("Tesseract", "Apache-2.0", ["thirdparty/tesseract/LICENSE"]),
+    ("Leptonica", "BSD-2-Clause style", ["thirdparty/leptonica/leptonica-license.txt"]),
 ]
 IJG = (
     "This software is based in part on the work of the Independent JPEG Group (libjpeg, bundled with MuPDF).\n"
@@ -130,6 +132,7 @@ def main() -> None:
     for name, spdx, files in MUPDF_LIBS:
         for rel in files:
             add(f"{name} (bundled with MuPDF, {spdx})", read(MUPDF / rel))
+    add("Tesseract language data, tur and eng (tessdata_fast, Apache-2.0)", read(ROOT / "crates" / "core" / "tessdata" / "LICENSE"))
     notes.append(IJG.strip())
     notes.append(URW.strip())
     npm = npm_packages()

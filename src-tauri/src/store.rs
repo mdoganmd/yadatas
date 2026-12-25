@@ -81,6 +81,8 @@ pub struct Settings {
     pub book_gap: BookGap,
     /// Güncelleme denetimi izni; yok = henüz sorulmadı.
     pub update_consent: Option<bool>,
+    pub ocr_background: bool,
+    pub ocr_lang: Lang,
     /// Aşağıdaki üçünü yalnız Rust yazar (yamada yoklar).
     pub update_last_check: Option<u64>,
     pub update_found: Option<String>,
@@ -123,6 +125,8 @@ pub struct SettingsPatch {
     pub book_cover_alone: Option<bool>,
     pub book_gap: Option<BookGap>,
     pub update_consent: Option<bool>,
+    pub ocr_background: Option<bool>,
+    pub ocr_lang: Option<Lang>,
 }
 
 // Gönderilmeyen alan korunur; açıkça gönderilen null değeri temizler.
@@ -165,6 +169,8 @@ impl SettingsPatch {
             book_cover_alone: self.book_cover_alone.unwrap_or(current.book_cover_alone),
             book_gap: self.book_gap.unwrap_or(current.book_gap),
             update_consent: self.update_consent.or(current.update_consent),
+            ocr_background: self.ocr_background.unwrap_or(current.ocr_background),
+            ocr_lang: self.ocr_lang.unwrap_or(current.ocr_lang),
             update_last_check: current.update_last_check,
             update_found: current.update_found.clone(),
             last_run_version: current.last_run_version.clone(),
@@ -192,6 +198,8 @@ impl Default for Settings {
             book_cover_alone: true,
             book_gap: BookGap::Joined,
             update_consent: None,
+            ocr_background: true,
+            ocr_lang: Lang::Tr,
             update_last_check: None,
             update_found: None,
             last_run_version: None,
@@ -457,6 +465,8 @@ impl Store {
             field(&m, "bookCoverAlone", &mut settings.book_cover_alone);
             field(&m, "bookGap", &mut settings.book_gap);
             field(&m, "updateConsent", &mut settings.update_consent);
+            field(&m, "ocrBackground", &mut settings.ocr_background);
+            field(&m, "ocrLang", &mut settings.ocr_lang);
             field(&m, "updateLastCheck", &mut settings.update_last_check);
             field(&m, "updateFound", &mut settings.update_found);
             settings.update_found.take_if(|v| crate::update::version(v).is_none());
@@ -1254,6 +1264,20 @@ b", &"x".repeat(41)] {
         assert_eq!(store.update(SettingsPatch::default()).unwrap().update_consent, Some(true));
         store.record(|s| s.update_found = Some("1.2.0-uzun".into())).unwrap();
         assert_eq!(store.settings().update_found, None);
+    }
+    #[test] fn ocr_settings_default_survive_reload_and_fall_back_alone() {
+        let d = dir("ocr-settings");
+        let store = Store::load(d.clone());
+        assert_eq!((store.settings().ocr_background, store.settings().ocr_lang), (true, Lang::Tr));
+        store.update(serde_json::from_str(r#"{"ocrBackground":false,"ocrLang":"en"}"#).unwrap()).unwrap();
+        store.update(serde_json::from_str(r#"{"theme":"dark"}"#).unwrap()).unwrap();
+        let saved = Store::load(d.clone()).settings();
+        assert_eq!((saved.ocr_background, saved.ocr_lang, saved.theme), (false, Lang::En, Theme::Dark));
+        for (json, want) in [(r#"{"ocrBackground":"no","ocrLang":"en"}"#, (true, Lang::En)), (r#"{"ocrBackground":false,"ocrLang":"de"}"#, (false, Lang::Tr))] {
+            fs::write(d.join("settings.json"), json).unwrap();
+            let s = Store::load(d.clone()).settings();
+            assert_eq!((s.ocr_background, s.ocr_lang), want);
+        }
     }
     #[test] fn settings_survive_reload() {
         let d = dir("roundtrip");

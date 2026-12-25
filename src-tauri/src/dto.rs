@@ -7,18 +7,6 @@ use pdf_core::{
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Serialize)]
-pub(crate) struct OcrLanguagesDto {
-    tr: bool,
-    en: bool,
-}
-
-impl From<pdf_core::ocr::OcrLangs> for OcrLanguagesDto {
-    fn from(langs: pdf_core::ocr::OcrLangs) -> Self {
-        Self { tr: langs.tr, en: langs.en }
-    }
-}
-
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OcrProgressDto {
@@ -35,20 +23,14 @@ pub(crate) struct OcrOutcomeDto {
     failed: u32,
     cancelled: bool,
     dropped_history: bool,
-    missing_langs: Vec<Lang>,
     doc: DocInfoDto,
 }
 
 impl OcrOutcomeDto {
     pub(crate) fn new(outcome: pdf_core::ocr::OcrOutcome, doc: DocInfoDto) -> Self {
-        use pdf_core::ocr::OcrLang;
         Self {
             recognized: outcome.recognized, total: outcome.total, failed: outcome.failed,
             cancelled: outcome.cancelled, dropped_history: outcome.dropped_history,
-            missing_langs: outcome.missing_langs.into_iter().map(|lang| match lang {
-                OcrLang::Tr => Lang::Tr,
-                OcrLang::En => Lang::En,
-            }).collect(),
             doc,
         }
     }

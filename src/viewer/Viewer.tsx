@@ -9,6 +9,7 @@ import { colorAt, fitRect, HIGHLIGHT_RGB, initialMarkState, inkSpec, isDrawing, 
 import { open as pickFile } from "@tauri-apps/plugin-dialog";
 import { Icon, type IconName } from "../icons/Icon";
 import type { NoticeOpts } from "../shell/NoticeBar";
+import type { TextListener } from "../ocr/useReading";
 import { MarkLayer } from "../marks/MarkLayer";
 import { StampGhost } from "../form/StampGhost";
 import { stampMark, type StampTool } from "../form/form";
@@ -81,6 +82,7 @@ interface Props {
   onToolDone?(): void; // görsel ve imza aracı işini bitirdi ya da vazgeçildi: çubuk "Seç" aracına döner
   onError?(message: string): void; // kalıcı hata uyarısı (yoksa onNotice)
   onSigOpen?(open: boolean): void; // imza penceresi açık/kapalı: uygulama kısayolları açıkken durur
+  onReadText?(listener: TextListener): () => void; // arka planda okunan metin değişti: sayfanın seçim metni yeniden istenir
   editLocked?: boolean; // OCR sürüyor: işaret ekleme/değiştirme (kalem, nesne, imza, damga, metin işareti) tek denetimle kapalı
   fieldsLocked?: boolean; // belge kaydedilirken alan düzenlenmez (kayıt nesne numaralarını değiştirebilir); bitince sayfalar yeniden okunur
   stampTool?: StampTool | null; // Form doldur ✓/✗/Tarih: imleci izleyen önizleme, boş yere tık ekler (konanlar "Seç" kipinde seçilir)
@@ -98,7 +100,7 @@ interface Props {
   onCanCenter?(can: boolean): void; // yatay kaydırma varsa (içerik serbest alandan geniş) true; ayrılırken false
 }
 
-export function Viewer({ doc, bitmapCache, zoom: requestedZoom, fitWidth = false, onFitLimit, initialPos, onPosition, onNotice, notified, jumpTo, hits, currentHit, onLink, onHoverLink, onFirstPaint, onZoom, onLiveZoom, onMarkApplied, mark = initialMarkState, onCustomColor, onToolDone, onPlaceCancel, onError, onSigOpen, stampTool = null, fieldMode = false, fieldsLocked = false, editLocked = false, onFieldsSkipped, blocked = false, draftOverlay, editText = false, onCloseEditText, markTextTools = true, book = false, coverAlone = true, bookGap = false, fitSpread = 0, centerTick = 0, onCanCenter }: Props) {
+export function Viewer({ doc, bitmapCache, zoom: requestedZoom, fitWidth = false, onFitLimit, initialPos, onPosition, onNotice, notified, jumpTo, hits, currentHit, onLink, onHoverLink, onFirstPaint, onZoom, onLiveZoom, onMarkApplied, onReadText, mark = initialMarkState, onCustomColor, onToolDone, onPlaceCancel, onError, onSigOpen, stampTool = null, fieldMode = false, fieldsLocked = false, editLocked = false, onFieldsSkipped, blocked = false, draftOverlay, editText = false, onCloseEditText, markTextTools = true, book = false, coverAlone = true, bookGap = false, fitSpread = 0, centerTick = 0, onCanCenter }: Props) {
   const el = useRef<HTMLDivElement>(null);
   const topSpace = useRef(0);
   const [scrollTop, setScrollTop] = useState(0);
@@ -545,16 +547,23 @@ export function Viewer({ doc, bitmapCache, zoom: requestedZoom, fitWidth = false
   const [sel, setSel] = useState<TextSel | null>(null);
   const [selColor, setSelColor] = useState(HIGHLIGHT_COLORS.length - 1); // varsayılan sarı
   const texts = useRef(new Map<string, Promise<TextLine[]>>());
-  const textOf = (i: number) => {
-    const k = baseKey(keyOf(i)); // metin düzeni eklemelerden bağımsız
+  // `read`: arka planda okunan metin de gelsin; silme kutusu çizimi istemez ve ayrı önbellekte durur.
+  const textOf = (i: number, read = true) => {
+    const k = (read ? "" : "!") + baseKey(keyOf(i)); // metin düzeni eklemelerden bağımsız
     let p = texts.current.get(k);
     if (!p) {
-      p = pageText(doc.docId, i); texts.current.set(k, p); p.catch(() => texts.current.delete(k));
+      p = pageText(doc.docId, i, read); texts.current.set(k, p); p.catch(() => texts.current.delete(k));
       // shortcut: en eski sayfa atılır (LRU değil); yeniden okumak ucuz. Sık yeniden okuma görülürse LruCache'e geçilir.
       if (texts.current.size > TEXT_CACHE_PAGES) texts.current.delete(texts.current.keys().next().value!);
     }
     return p;
   };
+  // Süren seçim elindeki satırlarla kalır; yalnız sonraki istek yeniden okur.
+  useEffect(() => onReadText?.((id, keys) => {
+    if (id !== doc.docId) return;
+    if (keys) for (const key of keys) texts.current.delete(baseKey(key));
+    else for (const k of texts.current.keys()) if (!k.startsWith("!")) texts.current.delete(k);
+  }), [onReadText, doc.docId]);
   const ptAt = (pageEl: Element, i: number, ev: { clientX: number; clientY: number }): Point => {
     const r = pageEl.getBoundingClientRect(), k = boxesRef.current[i].width / doc.pages[i].widthPt;
     return { x: (ev.clientX - r.left) / k, y: (ev.clientY - r.top) / k };
@@ -1028,7 +1037,7 @@ export function Viewer({ doc, bitmapCache, zoom: requestedZoom, fitWidth = false
             state={draftOverlay.state} drafts={draftsByPage.get(b.index) ?? NO_DRAFTS}
             selected={draftOverlay.selected?.page === b.index ? draftOverlay.selected.id : undefined}
             locked={draftOverlay.locked || preview !== null} zooming={zoomBusy}
-            cancelRef={draftOverlay.cancelRef} readText={() => textOf(b.index)}
+            cancelRef={draftOverlay.cancelRef} readText={() => textOf(b.index, false)}
             onSelect={draftOverlay.onSelect} onOp={draftOverlay.onOp} />}
           {correctionCache && <Suspense fallback={null}>
             <EditTextLayer key={keyOf(b.index)} docId={doc.docId} index={b.index} pageKey={keyOf(b.index)}

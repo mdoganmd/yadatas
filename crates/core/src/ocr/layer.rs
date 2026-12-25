@@ -1,4 +1,4 @@
-use super::OcrPage;
+use super::{OcrLine, OcrPage};
 use crate::render::marks_draw::{invalid, DrawResult, Face, FontCache, FontFaces};
 use crate::{CoreError, FontName, RectPt};
 use mupdf::pdf::{PdfDocument, PdfObject, PdfPage};
@@ -197,36 +197,8 @@ fn write_layer(
     keep_out: &[RectPt],
     regions: Option<&[Rect]>,
 ) -> DrawResult<u32> {
-    let (cx, cy) = (img.width as f32 / 2., img.height as f32 / 2.);
-    let angle = page
-        .text_angle
-        .filter(|angle| angle.is_finite())
-        .unwrap_or(0.);
-    let (sin, cos) = angle.to_radians().sin_cos();
-    let mut to_pdf = Matrix::new(
-        cos,
-        sin,
-        -sin,
-        cos,
-        cx - cos * cx + sin * cy,
-        cy - sin * cx - cos * cy,
-    );
-    to_pdf.concat(img.to_page.clone());
-    let (sx, sy) = (to_pdf.a.hypot(to_pdf.b), to_pdf.c.hypot(to_pdf.d));
-    if to_pdf.invert().is_none() || ![sx, sy, to_pdf.e, to_pdf.f].into_iter().all(f32::is_finite) {
-        return Err(invalid("invalid OCR image transform"));
-    }
+    let WordFrame { to_pdf, to_display, keep_out, sx, sy } = word_frame(&pdf_page, img, page.text_angle, keep_out)?;
     let (a, b, c, d) = (to_pdf.a / sx, to_pdf.b / sx, -to_pdf.c / sy, -to_pdf.d / sy);
-    let bounds = pdf_page.bounds()?;
-    let mut to_display = to_pdf.clone();
-    to_display
-        .concat(pdf_page.ctm()?)
-        .concat(Matrix::new_translate(-bounds.x0, -bounds.y0));
-    let keep_out: Vec<_> = keep_out
-        .iter()
-        .map(|r| Rect::new(r.x, r.y, r.x + r.w, r.y + r.h))
-        .filter(|&r| valid_rect(r))
-        .collect();
 
     let mut resources = copy_dict(doc, pdf_page.object().get_dict_inheritable("Resources")?)?;
     let mut page_fonts = copy_dict(doc, resources.get_dict("Font")?)?;
@@ -241,28 +213,15 @@ fn write_layer(
     let mut commands = format!("q\n/Layer <</Title ({OCR_LAYER})>> BDC\n");
     let mut count = 0;
     for line in &page.lines {
+        let Some((line_box, kept)) = line_words(line, &to_display, &keep_out, regions) else {
+            continue;
+        };
         let mut words = Vec::new();
-        let mut line_box = None;
-        for (index, word) in line.words.iter().enumerate() {
-            let [x0, y0, x1, y1] = word.rect;
-            let rect = Rect::new(x0, y0, x1, y1);
-            if !valid_rect(rect) || word.text.is_empty() {
-                continue;
-            }
-            line_box = Some(line_box.map_or(rect, |bounds: Rect| bounds.r#union(&rect)));
-            let center = Point::new((x0 + x1) / 2., (y0 + y1) / 2.).transform(&to_display);
-            if regions.is_some_and(|regions| !regions.iter().any(|r| {
-                center.x >= r.x0 && center.x <= r.x1 && center.y >= r.y0 && center.y <= r.y1
-            })) || covered(rect, &to_display, &keep_out) {
-                continue;
-            }
-            if let Some(encoded) = encode(font, fallback, &word.text)? {
+        for (index, rect, text) in kept {
+            if let Some(encoded) = encode(font, fallback, text)? {
                 words.push((index, rect, encoded));
             }
         }
-        let Some(line_box) = line_box else {
-            continue;
-        };
         let em_pixels = line_box.height() / (font.ascender() - font.descender());
         let size = em_pixels * sy;
         let baseline = line_box.y0 + font.ascender() * em_pixels;
@@ -312,6 +271,100 @@ fn write_layer(
         handle.glyphs.entry(glyph).or_insert(mapping);
     }
     Ok(count)
+}
+
+/// Görüntü pikselinden PDF'e ve sayfanın kendi görünüm çerçevesine; kalıcı katman ile okunan metin aynı kutuları kullanır.
+struct WordFrame {
+    to_pdf: Matrix,
+    to_display: Matrix,
+    keep_out: Vec<Rect>,
+    sx: f32,
+    sy: f32,
+}
+
+fn word_frame(pdf_page: &PdfPage, img: &OcrPageImage, angle: Option<f32>, keep_out: &[RectPt]) -> DrawResult<WordFrame> {
+    let (cx, cy) = (img.width as f32 / 2., img.height as f32 / 2.);
+    let angle = angle.filter(|angle| angle.is_finite()).unwrap_or(0.);
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let mut to_pdf = Matrix::new(
+        cos,
+        sin,
+        -sin,
+        cos,
+        cx - cos * cx + sin * cy,
+        cy - sin * cx - cos * cy,
+    );
+    to_pdf.concat(img.to_page.clone());
+    let (sx, sy) = (to_pdf.a.hypot(to_pdf.b), to_pdf.c.hypot(to_pdf.d));
+    if to_pdf.invert().is_none() || ![sx, sy, to_pdf.e, to_pdf.f].into_iter().all(f32::is_finite) {
+        return Err(invalid("invalid OCR image transform"));
+    }
+    let bounds = pdf_page.bounds()?;
+    let mut to_display = to_pdf.clone();
+    to_display
+        .concat(pdf_page.ctm()?)
+        .concat(Matrix::new_translate(-bounds.x0, -bounds.y0));
+    let keep_out = keep_out
+        .iter()
+        .map(|r| Rect::new(r.x, r.y, r.x + r.w, r.y + r.h))
+        .filter(|&r| valid_rect(r))
+        .collect();
+    Ok(WordFrame { to_pdf, to_display, keep_out, sx, sy })
+}
+
+/// Satır kutusu ve süzgeçten geçen sözcükler: (sıra, piksel kutusu, metin).
+type KeptWords<'a> = (Rect, Vec<(usize, Rect, &'a str)>);
+
+/// Satır kutusu (bütün geçerli sözcükler) ve resim bölgesi ile `keep_out` süzgecinden geçenler: (sıra, piksel kutusu, metin).
+fn line_words<'a>(
+    line: &'a OcrLine,
+    to_display: &Matrix,
+    keep_out: &[Rect],
+    regions: Option<&[Rect]>,
+) -> Option<KeptWords<'a>> {
+    let mut words = Vec::new();
+    let mut line_box = None;
+    for (index, word) in line.words.iter().enumerate() {
+        let [x0, y0, x1, y1] = word.rect;
+        let rect = Rect::new(x0, y0, x1, y1);
+        if !valid_rect(rect) || word.text.is_empty() {
+            continue;
+        }
+        line_box = Some(line_box.map_or(rect, |bounds: Rect| bounds.r#union(&rect)));
+        let center = Point::new((x0 + x1) / 2., (y0 + y1) / 2.).transform(to_display);
+        if regions.is_some_and(|regions| !regions.iter().any(|r| {
+            center.x >= r.x0 && center.x <= r.x1 && center.y >= r.y0 && center.y <= r.y1
+        })) || covered(rect, to_display, keep_out) {
+            continue;
+        }
+        words.push((index, rect, word.text.as_str()));
+    }
+    Some((line_box?, words))
+}
+
+/// Sözcük, önünde boşluk var mı, köşeler (ul, ur, ll, lr).
+pub(super) type WordQuad = (String, bool, [Point; 4]);
+
+/// Katman yazılmadan sözcük kutuları (ul, ur, ll, lr; sayfanın kendi görünüm çerçevesinde). `true`: önünde boşluk var.
+pub(super) fn word_quads(
+    pdf_page: &PdfPage,
+    img: &OcrPageImage,
+    page: &OcrPage,
+    keep_out: &[RectPt],
+    regions: &[Rect],
+) -> Result<Vec<Vec<WordQuad>>, CoreError> {
+    let frame = word_frame(pdf_page, img, page.text_angle, keep_out).map_err(layer_error)?;
+    Ok(page.lines.iter().filter_map(|line| {
+        let (line_box, words) = line_words(line, &frame.to_display, &frame.keep_out, Some(regions))?;
+        // Aradaki sözcük elense de komşuları bitişmez.
+        let words: Vec<_> = words.into_iter().enumerate().map(|(n, (_, r, text))| {
+            let space = n > 0;
+            let quad = [(r.x0, line_box.y0), (r.x1, line_box.y0), (r.x0, line_box.y1), (r.x1, line_box.y1)]
+                .map(|(x, y)| Point::new(x, y).transform(&frame.to_display));
+            (text.to_owned(), space, quad)
+        }).collect();
+        (!words.is_empty()).then_some(words)
+    }).collect())
 }
 
 pub(super) fn write_empty_ocr_layer(doc: &mut PdfDocument, page_index: u32, view: u16) -> Result<(), CoreError> {

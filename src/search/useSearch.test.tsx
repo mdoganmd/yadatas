@@ -26,10 +26,10 @@ describe("useSearch", () => {
     expect(searchPages).not.toHaveBeenCalled();
     await act(async () => { vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS); }); await flushAll();
     expect(searchPages.mock.calls.map((c) => [c[2], c[3]])).toEqual([[0, 20], [20, 40], [40, 45]]);
-    expect(result.current).toEqual({ hits: [{ page: 0, rects: [] }, { page: 20, rects: [] }, { page: 40, rects: [] }], done: true });
+    expect(result.current).toEqual({ hits: [{ page: 0, rects: [] }, { page: 20, rects: [] }, { page: 40, rects: [] }], done: true, busy: false, research: expect.any(Function) });
   });
   it("blank query does not search", () => {
-    const { result } = renderHook(() => useSearch(1, 45, "  ")); expect(result.current).toEqual({ hits: [], done: true });
+    const { result } = renderHook(() => useSearch(1, 45, "  ")); expect(result.current).toEqual({ hits: [], done: true, busy: false, research: expect.any(Function) });
   });
   it("a new query cancels the previous run and drops its hits", async () => {
     searchPages.mockImplementation(async (_d, q, from) => { await new Promise((r) => setTimeout(r, 1)); return [{ page: q === "a" ? from + 1 : from, rects: [] }]; }); // her çağrı bir zamanlayıcı bekler
@@ -54,7 +54,37 @@ it("reload drops old hits even when document id, page count and query stay the s
   expect(result.current.hits).toEqual([{ page: 0, rects: [] }]);
   searchPages.mockResolvedValue([{ page: 1, rects: [] }]);
   rerender({ generation: 1 });
-  expect(result.current).toEqual({ hits: [], done: false });
+  expect(result.current).toEqual({ hits: [], done: false, busy: false, research: expect.any(Function) });
   await act(async () => { vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS); }); await flushAll();
-  expect(result.current).toEqual({ hits: [{ page: 1, rects: [] }], done: true });
+  expect(result.current).toEqual({ hits: [{ page: 1, rects: [] }], done: true, busy: false, research: expect.any(Function) });
+});
+
+describe("research", () => {
+  const start = async (pages: number) => {
+    const hook = renderHook(() => useSearch(1, pages, "sayfa"));
+    await act(async () => { vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS); }); await flushAll();
+    return hook;
+  };
+
+  it("asks the pages a full hit limit had left out", async () => {
+    searchPages.mockImplementation(async (_d, _q, _from, _to, max) => Array.from({ length: max }, () => ({ page: 0, rects: [] })));
+    const { result } = await start(45);
+    expect(searchPages).toHaveBeenCalledTimes(1);
+    searchPages.mockClear();
+    searchPages.mockImplementation(async (_d, _q, from) => [{ page: from, rects: [] }]);
+    act(() => result.current.research()); await flushAll();
+    expect(searchPages.mock.calls.map((c) => [c[2], c[3]])).toEqual([[0, 20], [20, 40], [40, 45]]);
+    expect(result.current.hits.map((h) => h.page)).toEqual([0, 20, 40]);
+    expect(result.current.busy).toBe(false);
+  });
+
+  it("keeps what it has and stops being busy when a page fails", async () => {
+    const { result } = await start(45);
+    const before = result.current.hits;
+    searchPages.mockClear();
+    searchPages.mockRejectedValue(new Error("x"));
+    act(() => result.current.research()); await flushAll();
+    expect(searchPages).toHaveBeenCalledTimes(1);
+    expect(result.current).toEqual({ hits: before, done: true, busy: false, research: expect.any(Function) });
+  });
 });

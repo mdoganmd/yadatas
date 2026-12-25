@@ -1,8 +1,16 @@
 use crate::CoreError;
+use std::sync::atomic::AtomicBool;
 
 mod detect;
 pub use detect::{classify_page, PageScan};
 pub(crate) use detect::scan_like;
+mod background;
+#[cfg(test)]
+mod background_tests;
+pub(crate) use background::{spawn_reader, ContentKey, ReadControl, ReadTarget, ReadText};
+pub use background::{system_engines, ReadConfig, ReadEngine, ReadEngines, ReadState, ReadStatus, Reader};
+#[cfg(test)]
+mod reader_tests;
 pub mod batch;
 pub(crate) mod job;
 pub use job::{OcrOutcome, OcrProgress};
@@ -11,6 +19,9 @@ pub(crate) use layer::{has_ocr_font, own_ocr_text_bounds};
 #[cfg(test)]
 pub(crate) mod job_tests;
 pub use layer::{finish_ocr_font, write_ocr_layer, OcrFontHandle, OcrPageImage};
+
+mod tesseract;
+pub use self::tesseract::tesseract_backend;
 
 #[cfg(windows)]
 mod windows;
@@ -23,6 +34,8 @@ pub(crate) mod fake;
 mod tests;
 #[cfg(all(test, windows))]
 mod layer_tests;
+#[cfg(all(test, windows))]
+mod tesseract_tests;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct OcrWord {
@@ -62,18 +75,15 @@ pub struct OcrLangs {
     pub en: bool,
 }
 
-impl OcrLangs {
-    pub fn preferred(self) -> Option<OcrLang> {
-        if self.tr {
-            Some(OcrLang::Tr)
-        } else {
-            self.en.then_some(OcrLang::En)
-        }
-    }
-}
-
 pub trait OcrBackend: Send {
-    fn recognize(&self, bgra: &[u8], width: u32, height: u32) -> Result<OcrPage, CoreError>;
+    /// `cancel` kurulunca uzun süren motor `CoreError::Cancelled` ile döner; ötekiler yok sayar.
+    fn recognize(
+        &self,
+        bgra: &[u8],
+        width: u32,
+        height: u32,
+        cancel: &AtomicBool,
+    ) -> Result<OcrPage, CoreError>;
     fn max_dimension(&self) -> u32;
 }
 

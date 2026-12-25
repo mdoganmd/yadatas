@@ -18,7 +18,7 @@ const okRender = async (_d: number, index: number, scale: number, gen: number) =
 const renderPage = vi.fn(okRender);
 const reportFirstPaint = vi.fn(async () => {});
 const setGeneration = vi.fn(async (_d: number, _g: number) => {});
-const pageText = vi.fn(async (_d: number, _i: number): Promise<TextLine[]> => []);
+const pageText = vi.fn(async (_d: number, _i: number, _read?: boolean): Promise<TextLine[]> => []);
 const pickFile = vi.fn();
 const addImage = vi.fn();
 const applyMark = vi.fn();
@@ -35,7 +35,7 @@ vi.mock("../api/core", async (orig) => ({
   setGeneration: (...a: [number, number]) => setGeneration(...a),
   reportFirstPaint: () => reportFirstPaint(),
   pageLinks: (d: number, i: number) => pageLinks(d, i),
-  pageText: (d: number, i: number) => pageText(d, i),
+  pageText: (d: number, i: number, read?: boolean) => pageText(d, i, read),
   addImage: (d: number, path: string) => addImage(d, path),
   applyMark: (d: number, i: number, op: unknown) => applyMark(d, i, op),
   pageMarks: (d: number, i: number) => (pageMarksStub ? pageMarksStub(d, i) : orig<typeof import("../api/core")>().then((m) => m.pageMarks(d, i))),
@@ -92,6 +92,24 @@ afterEach(() => {
 });
 
 describe("Viewer", () => {
+  it("asks for text read in the background, again only for pages it changed, and never for redaction", async () => {
+    pageText.mockClear();
+    let changed: import("../ocr/useReading").TextListener = () => {};
+    const v = mount({ doc: doc(2), onReadText: (f) => { changed = f; return () => {}; } });
+    await flush();
+    const dbl = async (n: number) => { fireEvent.doubleClick(v.box.querySelectorAll(".page")[n]); await flush(); };
+    await dbl(0); await dbl(1); await dbl(0);
+    expect(pageText.mock.calls).toEqual([[1, 0, true], [1, 1, true]]);
+    act(() => changed(1, [doc(2).keys[0]])); await dbl(0); await dbl(1);
+    expect(pageText.mock.calls.length).toBe(3);
+    act(() => changed(1, null)); await dbl(1);
+    expect(pageText.mock.calls.length).toBe(4);
+    pageText.mockClear();
+    v.rerender(<Viewer {...v.props} draftOverlay={{ state: { open: true, tool: "text", fill: "white", findOpen: false }, drafts: [], locked: false, cancelRef: { current: null }, onSelect: () => {}, onOp: () => {} }} />); await flush();
+    fireEvent.pointerDown(v.box.querySelector(".draft-layer")!, { button: 0, clientX: 10, clientY: 10 }); await flush();
+    expect(pageText.mock.calls).toEqual([[1, 0, false]]);
+  });
+
   it("fits pages beside the page info panel and restores the document zoom on close", async () => {
     const nativeRect = HTMLElement.prototype.getBoundingClientRect;
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {

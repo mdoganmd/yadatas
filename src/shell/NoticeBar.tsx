@@ -5,8 +5,8 @@ import { Icon } from "../icons/Icon";
 export type NoticeKind = "info" | "error" | "ok";
 export interface NoticeAction { label: string; run(): void; accent?: boolean }
 /** En çok bir eylem; hata her zaman kalıcıdır. sub: ikinci satırlar; closable: kapatma düğmesi (hata zaten kapatılır); alert: uyarı simgesi; lead: " · " öncesi kalın; onClose: kullanıcı X'e bastı. */
-export interface NoticeOpts { kind?: NoticeKind; action?: NoticeAction; sticky?: boolean; sub?: string[]; closable?: boolean; alert?: boolean; lead?: boolean; onClose?(): void; wrap?: boolean /* uzun metin kesilmez, sarar */ }
-export interface Notice { id: number; text: string; kind: NoticeKind; action?: NoticeAction; sticky: boolean; sub?: string[]; closable?: boolean; alert?: boolean; lead?: boolean; onClose?(): void; wrap?: boolean }
+export interface NoticeOpts { kind?: NoticeKind; action?: NoticeAction; sticky?: boolean; sub?: string[]; closable?: boolean; alert?: boolean; lead?: boolean; onClose?(): void; wrap?: boolean /* uzun metin kesilmez, sarar */; fit?: boolean /* tek satırlık hap; yalnız pencere darsa sarar */; ms?: number /* süreli uyarının süresi */ }
+export interface Notice { id: number; text: string; kind: NoticeKind; action?: NoticeAction; sticky: boolean; sub?: string[]; closable?: boolean; alert?: boolean; lead?: boolean; onClose?(): void; wrap?: boolean; fit?: boolean; ms?: number }
 export interface NoticeProgress { done: number; total: number; onCancel(): void }
 export const NOTICE_MS = 5000; // bilgi uyarısı bu süre sonra kendiliğinden silinir
 
@@ -18,7 +18,8 @@ function Pill({ notice, hidden, onDismiss }: { notice: Notice; hidden: boolean; 
   const icon = ok ? "checkMark" : "info";
   const timed = !notice.sticky;
   const [paused, setPaused] = useState(false);
-  const left = useRef(NOTICE_MS); // duraklatınca kalan süre; uyarı değişince Pill yeniden kurulur (key)
+  const ms = notice.ms ?? NOTICE_MS;
+  const left = useRef(ms); // duraklatınca kalan süre; uyarı değişince Pill yeniden kurulur (key)
   useEffect(() => {
     if (!timed || paused || hidden) return;
     const start = Date.now();
@@ -31,11 +32,11 @@ function Pill({ notice, hidden, onDismiss }: { notice: Notice; hidden: boolean; 
   const [bold, rest] = notice.lead && notice.text.includes(" · ") ? notice.text.split(/(?= · )/, 2) : [null, notice.text];
   const text = bold ? <><strong>{bold}</strong>{rest}</> : notice.text;
   return (
-    <div className={`nb glass${err ? " err" : ok ? " ok" : ""}${btn ? " has-btn" : ""}${multi ? " is-multi" : ""}`} role={err ? "alert" : "status"} hidden={hidden}
+    <div className={`nb glass${err ? " err" : ok ? " ok" : ""}${btn ? " has-btn" : ""}${multi ? " is-multi" : ""}${notice.fit ? " is-fit" : ""}`} role={err ? "alert" : "status"} hidden={hidden}
       onMouseEnter={timed ? () => setPaused(true) : undefined} onMouseLeave={timed ? () => setPaused(false) : undefined}>
       {timed ? (
         <span className={`nb-ring${paused || hidden ? " paused" : ""}`}>
-          <svg className="rg" viewBox="0 0 28 28" aria-hidden="true"><circle className="tr" cx="14" cy="14" r={R} /><circle className="pr" cx="14" cy="14" r={R} strokeDasharray={C} style={{ animationDuration: `${NOTICE_MS}ms` }} /></svg>
+          <svg className="rg" viewBox="0 0 28 28" aria-hidden="true"><circle className="tr" cx="14" cy="14" r={R} /><circle className="pr" cx="14" cy="14" r={R} strokeDasharray={C} style={{ animationDuration: `${ms}ms` }} /></svg>
           <Icon name={icon} />
         </span>
       ) : <Icon name={err || notice.alert ? "alert" : icon} className="nb-ic" />}

@@ -1,12 +1,11 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { type MutableRefObject, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useReducer, useRef, useState } from "react";
-import { batchExport, batchMarkdownPdf, batchOcr, batchOfficePdf, batchUdfPdf, cancelConvert, closeDocument, convertFiles, CoreError, documentProperties, ocrLanguages, onBatchExportProgress, onBatchMarkdownProgress, onBatchOcrProgress, onBatchOfficeProgress, onBatchUdfProgress, officeApps,
+import { batchExport, batchMarkdownPdf, batchOcr, batchOfficePdf, batchUdfPdf, cancelConvert, closeDocument, convertFiles, CoreError, documentProperties, onBatchExportProgress, onBatchMarkdownProgress, onBatchOcrProgress, onBatchOfficeProgress, onBatchUdfProgress, officeApps,
   fileSizes, onConvertProgress, openOutputFolder, openWorkspace, probeImages, type BatchExportOutcome, type BatchMarkdownOutcome, type BatchOcrOutcome, type BatchOfficeOutcome, type BatchUdfOutcome, type OfficeApps, type BatchTextProgress,
-  type ConvertImageFormat, type ConvertJob, type ConvertPageSize, type ConvertProgress, type ConvertResult, type ErrorCode, type ImageProbe, type MarkdownPrefs, type OcrLanguages, type Settings } from "../api/core";
-import { currentLang, t, type Lang, type MessageKey } from "../i18n";
+  type ConvertImageFormat, type ConvertJob, type ConvertPageSize, type ConvertProgress, type ConvertResult, type ErrorCode, type ImageProbe, type MarkdownPrefs, type Settings } from "../api/core";
+import { currentLang, t, type MessageKey } from "../i18n";
 import { tr } from "../i18n/tr";
 import { Icon } from "../icons/Icon";
-import { missingLangLines } from "../ocr/ocrText";
 import { formatBytes } from "../props/format";
 import type { NoticeOpts } from "../shell/NoticeBar";
 import type { ResultInfo } from "../shell/ResultCard";
@@ -59,7 +58,7 @@ const pick = <T extends string>(value: string | null | undefined, allowed: reado
 type Note = { icon?: "lock" | "info" | "alert"; warn?: boolean; text: string };
 /** OCR'lı PDF, Word ve metin çevirilerinin dosya başına bitiş görünümü. */
 type RowDone = { meta: string; notes: Note[]; end: "ok" | "skip" | "fail"; error?: string };
-interface Finished { dir: string | null; cancelled: boolean; rows: Record<number, RowDone>; missing: Lang[]; written: number; noScanned: number; merge: string[] }
+interface Finished { dir: string | null; cancelled: boolean; rows: Record<number, RowDone>; written: number; noScanned: number; merge: string[] }
 
 const ERR = { kind: "error" } as const;
 const groups = ["toPdf", "fromPdf"] as const;
@@ -128,7 +127,6 @@ export function ConverterSheet({ settings, hidden, addRef, takePendingPaths, job
   const [mdMargin, setMdMargin] = useState<MdMargin>(() => pick(settings.markdown?.margin, ["narrow", "normal", "wide"], "normal"));
   const [mdSize, setMdSize] = useState<MdSize>(() => pick(settings.markdown?.size, ["small", "normal", "large"], "normal"));
   const [stripHeaders, setStripHeaders] = useState(settings.markdown?.stripHeaders ?? true);
-  const [langs, setLangs] = useState<OcrLanguages | null>(null);
   const [apps, setApps] = useState<OfficeApps | null>(null);
   const [finished, setFinished] = useState<Finished>();
   const finishedRef = useRef(false);
@@ -143,7 +141,6 @@ export function ConverterSheet({ settings, hidden, addRef, takePendingPaths, job
   const hintId = useId();
   const stripHintId = useId();
   const typeGroupId = useId();
-  const noLangId = useId();
   const officeTipId = useId();
   const bodyRef = useRef<HTMLDivElement>(null);
   // İpucu kaydırılan sütunun dışında çizilir (kırpılmasın); konum tam piksele yuvarlanır.
@@ -166,8 +163,6 @@ export function ConverterSheet({ settings, hidden, addRef, takePendingPaths, job
   const officeBlocked = officeInput && officeOff; // Office yokluğu yalnız Office girişini engeller
   // Yalnız değişen alan gönderilir; çekirdek alan alan birleştirir, iki pencere birbirinin seçimini ezmez.
   const saveMd = (patch: MarkdownPrefs) => onPreferenceChange?.({ markdown: patch });
-  const noLang = langs !== null && !langs.tr && !langs.en;
-  const ocrNow = ocrOn && !noLang;
   const frozen = busy || !!finished;
   const singlePdf = imageInput && pdfOutput === "single";
   const tiff = format === "tiff";
@@ -192,9 +187,6 @@ export function ConverterSheet({ settings, hidden, addRef, takePendingPaths, job
     };
   }, []);
 
-  useEffect(() => {
-    ocrLanguages().then((l) => { if (!gone.current) setLangs(l); }, () => {});
-  }, []);
   useEffect(() => {
     officeApps().then((a) => { if (!gone.current) setApps(a); }, () => {});
   }, []);
@@ -360,9 +352,9 @@ export function ConverterSheet({ settings, hidden, addRef, takePendingPaths, job
   const done = inputs.filter((row) => progress[row.id]?.outcome?.kind === "done").length;
   const failureCount = inputs.filter((row) => progress[row.id]?.outcome?.kind === "failed").length;
   // Sayfa olayı gelmeyen dosya (OCR kapalı ya da taranmış sayfası yok) işlenirken yüzde bilinmez: satırda belirsiz çubuk.
-  const isIndet = (id: number) => { const e = progress[id]; if (fileInput) return !!e && !e.outcome; return !!textKind && !!e && !e.outcome && !e.noScan && e.total === 0 && (!(textKind === "pdfToOcrPdf" || ocrNow) || !!e.noTargets); };
+  const isIndet = (id: number) => { const e = progress[id]; if (fileInput) return !!e && !e.outcome; return !!textKind && !!e && !e.outcome && !e.noScan && e.total === 0 && (!(textKind === "pdfToOcrPdf" || ocrOn) || !!e.noTargets); };
   // "OCR hazırlanıyor…" sürerken (sayfa sayısı henüz yok) satırda çubuk yok: sağ sütun metni yer tutar, sol sütunda dosyanın bilgi satırı kalır.
-  const isPreparing = (id: number) => { const e = progress[id]; return !!textKind && !!e && !e.outcome && !e.noScan && e.total === 0 && !e.noTargets && (textKind === "pdfToOcrPdf" || ocrNow); };
+  const isPreparing = (id: number) => { const e = progress[id]; return !!textKind && !!e && !e.outcome && !e.noScan && e.total === 0 && !e.noTargets && (textKind === "pdfToOcrPdf" || ocrOn); };
   const anyIndet = inputs.some((row) => isIndet(row.id) || isPreparing(row.id));
   const finishedFiles = inputs.filter((row) => progress[row.id]?.outcome || progress[row.id]?.noScan).length;
   // Bu durumda Toplam biten dosya sayısına göre belirli; tek dosyada o da belirsiz.
@@ -403,7 +395,7 @@ export function ConverterSheet({ settings, hidden, addRef, takePendingPaths, job
     if (recognized > 0) notes.push({ text: t("convert.ocrRecognized") });
     if (failed > 0) notes.push({ icon: "alert", warn: true, text: t(failed === 1 ? "convert.ocrPagesFailedOne" : "convert.ocrPagesFailed", { count: failed }) });
     if (kind !== "pdfToOcrPdf" && kind !== "mdToPdf" && ready?.encrypted) notes.push({ icon: "lock", warn: true, text: t(EXPORT[kind].noPassword) });
-    if ("empty" in outcome && outcome.empty) notes.push({ icon: "info", warn: true, text: t(ocrNow || noLang ? "convert.emptyTextOcr" : "convert.emptyText") });
+    if ("empty" in outcome && outcome.empty) notes.push({ icon: "info", warn: true, text: t(ocrOn ? "convert.emptyTextOcr" : "convert.emptyText") });
     if (kind === "pdfToMd" && "failedImages" in outcome && outcome.failedImages > 0) notes.push({ icon: "alert", warn: true, text: t("convert.pdfFailedImages", { n: outcome.failedImages }) });
     const meta = [ready ? t(ready.pageCount === 1 ? "convert.onePage" : "organize.pages", { count: ready.pageCount }) : null, baseName(outcome.path)].filter(Boolean).join(" · ");
     return { meta, notes, end: "ok" };
@@ -452,11 +444,11 @@ export function ConverterSheet({ settings, hidden, addRef, takePendingPaths, job
       if (state.cancelled) return;
       state.started = true;
       const result = kind === "pdfToOcrPdf" ? await batchOcr({ inputs: jobInputs, outDir }, state.id)
-        : kind === "mdToPdf" ? { ...await batchMarkdownPdf({ inputs: inputs.map((row) => row.path), outDir: outDir ?? undefined, paper, margin: mdMargin, size: mdSize }, state.id), missingLangs: [] as Lang[] }
-        : kind === "officeToPdf" ? { ...await batchOfficePdf({ inputs: inputs.map((row) => row.path), outDir }, state.id), missingLangs: [] as Lang[] }
-        : kind === "udfToPdf" ? { ...await batchUdfPdf({ inputs: inputs.map((row) => row.path), outDir }, state.id), missingLangs: [] as Lang[] }
-        : kind === "pdfToMd" ? await batchExport({ inputs: jobInputs, outDir, kind: "md", ocr: ocrNow, stripHeaders, language: currentLang() }, state.id)
-        : await batchExport({ inputs: jobInputs, outDir, kind: EXPORT[kind].kind, ocr: ocrNow }, state.id);
+        : kind === "mdToPdf" ? await batchMarkdownPdf({ inputs: inputs.map((row) => row.path), outDir: outDir ?? undefined, paper, margin: mdMargin, size: mdSize }, state.id)
+        : kind === "officeToPdf" ? await batchOfficePdf({ inputs: inputs.map((row) => row.path), outDir }, state.id)
+        : kind === "udfToPdf" ? await batchUdfPdf({ inputs: inputs.map((row) => row.path), outDir }, state.id)
+        : kind === "pdfToMd" ? await batchExport({ inputs: jobInputs, outDir, kind: "md", ocr: ocrOn, stripHeaders, language: currentLang() }, state.id)
+        : await batchExport({ inputs: jobInputs, outDir, kind: EXPORT[kind].kind, ocr: ocrOn }, state.id);
       if (gone.current) return;
       const outcomes: Outcome[] = result.outcomes;
       const doneRows = Object.fromEntries(outcomes.map((outcome, index) => [inputs[index].id, describe(inputs[index], outcome, kind)]));
@@ -466,7 +458,7 @@ export function ConverterSheet({ settings, hidden, addRef, takePendingPaths, job
       setChecks((old) => Object.fromEntries(Object.entries(old).map(([id, check]) => [id, check.state === "ready" ? { ...check, password: undefined } : check])));
       setFinished({
         dir: besideSource ? folderOf(firstWritten && "path" in firstWritten ? firstWritten.path : null) : outDir,
-        cancelled: result.cancelled || state.cancelled, rows: doneRows, missing: result.missingLangs,
+        cancelled: result.cancelled || state.cancelled, rows: doneRows,
         written: outcomes.filter((outcome) => outcome.kind === "written").length,
         noScanned: outcomes.filter((outcome) => outcome.kind === "noScannedPages").length,
         merge: kind === "officeToPdf" || kind === "udfToPdf" ? outcomes.flatMap((outcome) => outcome.kind === "written" && "path" in outcome ? [outcome.path] : []) : [],
@@ -643,16 +635,15 @@ export function ConverterSheet({ settings, hidden, addRef, takePendingPaths, job
         {groups.map((group) => <div className="cv-type-group" key={group}>
           <span className="lbl">{t(group === "toPdf" ? "convert.toGroup" : "convert.fromGroup")}</span>
           {converters.filter((entry) => entry.group === group).map((entry) => {
-            const dim = entry.id === "officeToPdf" && officeOff; // soluk ama seçilebilir (OCR'ın disabled'ından ayrı)
+            const dim = entry.id === "officeToPdf" && officeOff; // soluk ama seçilebilir
             return <label className={`cv-type${dim ? " is-dim" : ""}`} key={entry.id}
               onMouseEnter={dim ? (e) => showTip(e.currentTarget) : undefined} onMouseLeave={dim ? () => setTip(null) : undefined}>
-              <input type="radio" name={typeGroupId} checked={type.id === entry.id} aria-describedby={entry.id === "pdfToOcrPdf" && noLang ? noLangId : dim ? officeTipId : undefined}
+              <input type="radio" name={typeGroupId} checked={type.id === entry.id} aria-describedby={dim ? officeTipId : undefined}
                 onFocus={dim ? (e) => showTip(e.currentTarget.parentElement!) : undefined} onBlur={dim ? () => setTip(null) : undefined}
-                aria-disabled={dim || undefined} disabled={frozen || (entry.id === "pdfToOcrPdf" && noLang)} onChange={() => selectType(entry)} />
+                aria-disabled={dim || undefined} disabled={frozen} onChange={() => selectType(entry)} />
               <Icon name={entry.icon} /><span>{t(entry.label)}</span>
             </label>;
           })}
-          {group === "fromPdf" && noLang && <div className="cv-type-warn" id={noLangId}><Icon name="alert" /><span>{t("convert.ocrNoLang")}</span></div>}
         </div>)}
       </nav>
       {officeInput && officeOff ? <div className="cv-emptywrap">
@@ -744,9 +735,9 @@ export function ConverterSheet({ settings, hidden, addRef, takePendingPaths, job
             <OptionSection title={t("convert.options")}>
               <div className="cv-sw-row">
                 <div className="cv-sw-t"><b>{t("convert.ocrOption")}</b>
-                  <small>{t(noLang ? "convert.ocrOptionOff" : EXPORT[textKind].ocrHint)}</small></div>
-                <button type="button" className="sw" role="switch" aria-checked={ocrNow} aria-label={t("convert.ocrOption")}
-                  disabled={noLang} onClick={() => setOcrOn((on) => !on)} />
+                  <small>{t(EXPORT[textKind].ocrHint)}</small></div>
+                <button type="button" className="sw" role="switch" aria-checked={ocrOn} aria-label={t("convert.ocrOption")}
+                  onClick={() => setOcrOn((on) => !on)} />
               </div>
               {textKind === "pdfToMd" && <div className="cv-sw-row">
                 <div className="cv-sw-t"><b>{t("convert.stripHeaders")}</b><small id={stripHintId}>{t("convert.stripHeadersHint")}</small></div>
@@ -806,7 +797,6 @@ export function ConverterSheet({ settings, hidden, addRef, takePendingPaths, job
             {!tiff && <p className="cv-note"><Icon name="info" />{t("convert.subfolders")}</p>}
           </>}
         </fieldset>
-        {finished?.missing.length ? missingLangLines(finished.missing).map((line) => <p key={line} className="cv-note is-warn"><Icon name="alert" />{line}</p>) : null}
       </aside>
     </div>
   </Sheet>;

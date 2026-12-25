@@ -95,7 +95,7 @@ const windowClosing = vi.fn<() => Promise<void>>();
 const windowOpen = vi.fn<() => Promise<void>>();
 const setWindowBackdrop = vi.fn<typeof import("./api/core").setWindowBackdrop>();
 const searchPages = vi.fn(async (..._a: unknown[]): Promise<SearchHit[]> => []);
-const ocrLanguagesMock = vi.fn<typeof import("./api/core").ocrLanguages>();
+const readingFocus = vi.fn(async (_docId: number | null, _index: number) => {});
 const hasScannedPagesMock = vi.fn<typeof import("./api/core").hasScannedPages>();
 const runOcrMock = vi.fn<typeof import("./api/core").runOcr>();
 const cancelOcrMock = vi.fn<typeof import("./api/core").cancelOcr>();
@@ -193,7 +193,7 @@ vi.mock("./api/core", async (orig) => ({
   extractPages: (...a: Parameters<typeof extractPages>) => extractPages(...a),
   listRecent: () => listRecent(),
   searchPages: (...a: unknown[]) => searchPages(...a),
-  ocrLanguages: () => ocrLanguagesMock(),
+  readingFocus: (docId: number | null, index: number) => readingFocus(docId, index),
   hasScannedPages: (...a: Parameters<typeof hasScannedPagesMock>) => hasScannedPagesMock(...a),
   runOcr: (...a: Parameters<typeof runOcrMock>) => runOcrMock(...a),
   cancelOcr: (...a: Parameters<typeof cancelOcrMock>) => cancelOcrMock(...a),
@@ -255,6 +255,7 @@ vi.mock("@tauri-apps/api/window", () => ({
 beforeAll(async () => { await Promise.all([import("./organize/OrganizeSheet"), import("./tools/MergeSheet"), import("./tools/SplitSheet"), import("./scan/ScanSheet")]); }, 60000);
 
 import App, { POSITION_SAVE_MS, FILE_CHECK_MS } from "./App";
+import { READ_NOTE_MS } from "./ocr/useOcr";
 import { open as pickDialog, save as pickSave } from "@tauri-apps/plugin-dialog";
 import { NOTICE_MS } from "./shell/NoticeBar";
 import { SEARCH_DEBOUNCE_MS } from "./search/search";
@@ -315,8 +316,8 @@ beforeEach(() => {
   vi.mocked(pickDialog).mockReset();
   searchPages.mockReset();
   searchPages.mockResolvedValue([]);
-  ocrLanguagesMock.mockReset().mockResolvedValue({ tr: true, en: true });
   hasScannedPagesMock.mockReset().mockResolvedValue(false);
+  readingFocus.mockClear();
   runOcrMock.mockReset(); cancelOcrMock.mockReset().mockResolvedValue(undefined);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(900);
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
@@ -4244,12 +4245,13 @@ it("native_drop_goes_to_converter", async () => {
 describe("OCR in the document", () => {
   const NOTE = "Bu belge taranmış görünüyor; metni tanımak için OCR";
   const outcome = (o: Partial<import("./api/core").OcrOutcome> = {}): import("./api/core").OcrOutcome => ({
-    recognized: 3, total: 3, failed: 0, cancelled: false, droppedHistory: false, missingLangs: [],
+    recognized: 3, total: 3, failed: 0, cancelled: false, droppedHistory: false,
     doc: { ...docs.a, canUndo: true }, ...o,
   });
   const runs = () => { const ocr = deferred<import("./api/core").OcrOutcome>(); runOcrMock.mockReturnValue(ocr.promise); return ocr; };
   const progress = (done: number, total: number) => emitWindow("ocr-progress", { requestId: runOcrMock.mock.calls[0][1], done, total });
-  const openDoc = async () => { render(<App initialSettings={DEFAULT_SETTINGS} />); await flush(); await open("a"); await flush(); };
+  const off = () => ({ ...DEFAULT_SETTINGS, ocrBackground: false }); // okuma kapalı: eski not, hemen (ortak tohumdan sonra kurulur)
+  const openDoc = async (settings = off()) => { render(<App initialSettings={settings} />); await flush(); await open("a"); await flush(); };
   const startFromTools = async () => {
     await userEvent.click(screen.getByRole("button", { name: "Tüm araçlar" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Metni tanı (OCR)" }));
@@ -4292,53 +4294,28 @@ describe("OCR in the document", () => {
     expect(screen.queryByText(NOTE)).toBeNull();
   });
 
-  it("the note survives a tab switch it was never closed in, and X ends it for good", async () => {
+  it("a tab switch ends the note: it was shown once", async () => {
     hasScannedPagesMock.mockImplementation(async (d) => d === 1);
     await openDoc();
     expect(noticeBar().getByText(NOTE)).toBeInTheDocument();
     await open("b");
     expect(screen.queryByText(NOTE)).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: "a.pdf" })); await flush();
-    expect(noticeBar().getByText(NOTE)).toBeInTheDocument();
-    fireEvent.click(noticeBar().getByRole("button", { name: "Kapat" }));
-    fireEvent.click(screen.getByRole("tab", { name: "b.pdf" })); await flush();
-    fireEvent.click(screen.getByRole("tab", { name: "a.pdf" })); await flush();
     expect(screen.queryByText(NOTE)).toBeNull();
   });
 
-  it("an edit on the same document does not bring the note back; only returning to its tab does", async () => {
+  it("the note is timed, and an edit or a return to the tab does not bring it back", async () => {
     docs.a = { ...docs.a, canUndo: true };
     undoPages.mockResolvedValue({ ...docs.a, canUndo: false });
     hasScannedPagesMock.mockImplementation(async (d) => d === 1);
     await openDoc();
-    const pill = noticeBar().getByText(NOTE).closest(".nb");
+    await act(async () => { await vi.advanceTimersByTimeAsync(NOTICE_MS + 100); });
+    expect(screen.queryByText(NOTE)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Geri al" })); await flush();
     expect(undoPages).toHaveBeenCalled();
-    expect(noticeBar().getByText(NOTE).closest(".nb")).toBe(pill); // yeniden gösterilmedi (aynı hap)
     await open("b");
     fireEvent.click(screen.getByRole("tab", { name: "a.pdf" })); await flush();
-    expect(noticeBar().getByText(NOTE).closest(".nb")).not.toBe(pill); // sekmeye dönünce yeniden çıktı
-  });
-
-  it("a pinned OCR rail button without a language is dimmed but explains on click", async () => {
-    ocrLanguagesMock.mockResolvedValue({ tr: false, en: false });
-    render(<App initialSettings={{ ...DEFAULT_SETTINGS, pinnedTools: ["ocr"] }} />); await flush(); await open("a"); await flush();
-    const btn = screen.getByRole("button", { name: "Metni tanı (OCR)" });
-    expect(btn).toHaveClass("dim");
-    await userEvent.click(btn); await flush();
-    expect(runOcrMock).not.toHaveBeenCalled();
-    expect(noticeBar().getByText(t("error.ocr_unavailable"))).toBeInTheDocument();
-  });
-
-  it("switching tabs while the language check runs does not start OCR or touch the other tab", async () => {
-    const gate = deferred<{ tr: boolean; en: boolean }>();
-    ocrLanguagesMock.mockReturnValue(gate.promise);
-    await openDoc(); await startFromTools();
-    await open("b");
-    await userEvent.click(screen.getByRole("button", { name: t("mark.open") })); await flush();
-    await act(async () => { gate.resolve({ tr: true, en: true }); }); await flush();
-    expect(runOcrMock).not.toHaveBeenCalled();
-    expect(document.querySelector(".marktoolbar")).toBeVisible();
+    expect(screen.queryByText(NOTE)).toBeNull();
   });
 
   it("the note's Tanı does nothing while a window such as the organizer is open", async () => {
@@ -4413,7 +4390,9 @@ describe("OCR in the document", () => {
     hasScannedPagesMock.mockResolvedValue(true);
     const ocr = runs();
     await openDoc();
-    fireEvent.click(noticeBar().getByRole("button", { name: "Tanı" })); await flush();
+    const run = noticeBar().getByRole("button", { name: "Tanı" });
+    act(() => { run.click(); run.click(); }); await flush(); // çift tık tek iş başlatır
+    expect(runOcrMock).toHaveBeenCalledTimes(1);
     expect(runOcrMock).toHaveBeenCalledWith(1, expect.stringMatching(/^ocr-/));
     expect(screen.queryByText(NOTE)).toBeNull();
     ocr.resolve(outcome()); await flush();
@@ -4452,21 +4431,13 @@ describe("OCR in the document", () => {
     expect(noticeBar().getByText("12 sayfadan 12'si tanındı.")).toBeInTheDocument();
   });
 
-  it("reports a partial result, a missing language and dropped history", async () => {
+  it("reports a partial result and dropped history", async () => {
     const ocr = runs();
     await openDoc(); await startFromTools();
-    ocr.resolve(outcome({ recognized: 10, total: 12, failed: 2, missingLangs: ["en"], droppedHistory: true })); await flush();
+    ocr.resolve(outcome({ recognized: 10, total: 12, failed: 2, droppedHistory: true })); await flush();
     expect(noticeBar().getByText("12 sayfadan 10'u tanındı", { selector: "strong" })).toBeInTheDocument();
     expect(noticeBar().getByText(/^· 2 sayfa tanınamadı$/)).toBeInTheDocument();
-    expect(noticeBar().getByText("İngilizce OCR paketi Windows'ta kurulu değil; Ayarlar → Saat ve dil → Dil bölümünden ekleyebilirsiniz.")).toBeInTheDocument();
     expect(noticeBar().getByText(t("mark.historyDropped"))).toBeInTheDocument();
-  });
-
-  it("names a missing Turkish pack", async () => {
-    const ocr = runs();
-    await openDoc(); await startFromTools();
-    ocr.resolve(outcome({ missingLangs: ["tr"] })); await flush();
-    expect(noticeBar().getByText(/^Türkçe OCR paketi Windows'ta kurulu değil/)).toBeInTheDocument();
   });
 
   it("uses English strings in English", async () => {
@@ -4480,17 +4451,10 @@ describe("OCR in the document", () => {
     expect(noticeBar().getByText("3 of 4 pages recognized", { selector: "strong" })).toBeInTheDocument();
   });
 
-  it("explains instead of starting when no OCR language is installed", async () => {
-    ocrLanguagesMock.mockResolvedValue({ tr: false, en: false });
-    await openDoc(); await startFromTools();
-    expect(runOcrMock).not.toHaveBeenCalled();
-    expect(noticeBar().getByText(t("error.ocr_unavailable"))).toBeInTheDocument();
-  });
-
   it("maps ocr_unavailable from the backend to its message", async () => {
     runOcrMock.mockRejectedValue(new CoreError("ocr_unavailable"));
     await openDoc(); await startFromTools();
-    expect(noticeBar().getByRole("alert")).toHaveTextContent("Windows'ta kurulu OCR dili yok; Ayarlar → Saat ve dil → Dil bölümünden Türkçe veya İngilizce ekleyin.");
+    expect(noticeBar().getByRole("alert")).toHaveTextContent("Metin tanıma başlatılamadı. Uygulamayı yeniden başlatıp deneyin.");
   });
 
   it("undo reverts the OCR like other edits", async () => {
@@ -4583,7 +4547,7 @@ describe("OCR in the document", () => {
     await act(async () => { fail(new CoreError("ocr_unavailable")); }); await flush();
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: "a.pdf" })); await flush();
-    expect(noticeBar().getByRole("alert")).toHaveTextContent("Windows'ta kurulu OCR dili yok");
+    expect(noticeBar().getByRole("alert")).toHaveTextContent("Metin tanıma başlatılamadı. Uygulamayı yeniden başlatıp deneyin.");
   });
 
   it("a stopped run also says the undo history was dropped", async () => {
@@ -4644,19 +4608,6 @@ describe("OCR in the document", () => {
     expect(screen.queryByText(t("save.closeTabBody"))).toBeNull(); // iş bitmeden soru yok
     ocr.resolve(outcome({ cancelled: true, recognized: 1 })); await flush();
     expect(await screen.findByText(t("save.closeTabBody"))).toBeInTheDocument();
-  });
-});
-
-describe("OCR languages in Settings", () => {
-  it("shows green and red language tags with the hint", async () => {
-    ocrLanguagesMock.mockResolvedValue({ tr: true, en: false });
-    render(<App initialSettings={DEFAULT_SETTINGS} />); await flush();
-    await userEvent.click(screen.getByRole("button", { name: t("settings.open") })); await flush();
-    const panel = screen.getByRole("complementary", { name: "Ayarlar" });
-    expect(within(panel).getByText("OCR dilleri")).toBeInTheDocument();
-    expect(within(panel).getByText("Türkçe ✓")).not.toHaveClass("no");
-    expect(within(panel).getByText("İngilizce ✗")).toHaveClass("no");
-    expect(within(panel).getByText("(Windows Ayarlar'dan eklenebilir)")).toBeInTheDocument();
   });
 });
 
@@ -5016,6 +4967,61 @@ describe("UDF tab (5A)", () => {
 });
 
 describe("Markdown open paths (5B)", () => {
+  it("md_tips_card_stays_while_typing_and_closes_on_button_esc_mode_and_tab", async () => {
+    mdOpenMock.mockReset(); mdOpenMock.mockImplementation(mdOpenImpl);
+    Range.prototype.getClientRects = () => ({ length: 0, item: () => null, [Symbol.iterator]: [][Symbol.iterator] }) as unknown as DOMRectList; // jsdom'da yok, CodeMirror ölçerken ister
+    render(<App />); await flush();
+    const open = async (p: string) => { await act(async () => dropHandler({ payload: { type: "drop", paths: [p] } })); await flush(); };
+    await open("D:/n/a.md");
+    const card = () => screen.queryByRole("region", { name: t("md.tips") });
+    const button = () => screen.getByRole("button", { name: t("md.tips") });
+    const show = async () => { await userEvent.click(button()); expect(await screen.findByRole("region", { name: t("md.tips") })).toBeInTheDocument(); };
+    expect(screen.queryByRole("button", { name: t("md.tips") })).toBeNull(); // okuma kipi
+    await userEvent.click(screen.getByRole("button", { name: t("md.edit") }));
+    const editor = await screen.findByRole("textbox", { name: t("md.editorLabel") });
+    await act(async () => editor.focus());
+    const stage = document.querySelector(".stage")!;
+    expect(stage).not.toHaveClass("tips-open");
+    await show();
+    expect(stage).toHaveClass("tips-open");
+    expect(editor).toHaveFocus();
+    expect(fireEvent.mouseDown(card()!.querySelector("h2")!)).toBe(false); // odak editörde kalsın
+    await userEvent.click(editor); await userEvent.keyboard("x");
+    expect(card()).not.toBeNull();
+    await userEvent.keyboard("{Escape}"); // editörün içinden
+    expect(card()).toBeNull();
+    expect(stage).not.toHaveClass("tips-open");
+    await show();
+    const view = EditorView.findFromDOM(document.querySelector<HTMLElement>(".cm-editor")!)!;
+    await act(async () => { view.focus(); view.dispatch({ selection: { anchor: 0, head: 3 } }); });
+    await userEvent.keyboard("{Escape}"); // editör seçimi daraltır
+    expect(view.state.selection.main.empty).toBe(true);
+    expect(card()).not.toBeNull();
+    const zoom = screen.getByRole("textbox", { name: t("rail.zoomInput") });
+    await userEvent.clear(zoom); await userEvent.type(zoom, "150{Escape}");
+    expect(zoom).toHaveValue("100%");
+    expect(card()).not.toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: t("settings.title") }));
+    await userEvent.keyboard("{Escape}");
+    expect(card()).not.toBeNull();
+    await userEvent.keyboard("{Control>}w{/Control}"); // kaydedilmemiş sekme: soru açılır
+    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(card()).not.toBeNull();
+    await userEvent.click(button());
+    expect(card()).toBeNull();
+    await show(); await userEvent.click(button());
+    expect(card()).toBeNull();
+    await show(); await userEvent.click(screen.getByRole("button", { name: t("md.read") }));
+    expect(card()).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: t("md.edit") }));
+    expect(card()).toBeNull(); // durum hatırlanmaz
+    await show(); await open("D:/n/b.md");
+    expect(card()).toBeNull();
+    await userEvent.click(screen.getByRole("tab", { name: /a\.md/ })); await flush();
+    expect(card()).toBeNull();
+  });
   const tabs = () => screen.getAllByRole("tab").map((x) => x.textContent);
   const pick = async (paths: string[]) => {
     vi.mocked(pickDialog).mockResolvedValue(paths as never);
@@ -5389,5 +5395,288 @@ describe("güncelleme izni ve sürüm notları", () => {
     expect(destroyWindow).toHaveBeenCalledOnce();
     expect(updateCloseRefused).not.toHaveBeenCalled();
     expect(updateSettings).not.toHaveBeenCalled();
+  });
+});
+
+describe("background reading", () => {
+  const NOTE = "Taranmış belge: metin seçilebilir ve aranabilir. Kalitesini artırmak veya dosyaya eklemek için";
+  const OLD = "Bu belge taranmış görünüyor; metni tanımak için OCR";
+  const rect = { x: 72, y: 90, w: 50, h: 12 };
+  const read = (over: Partial<import("./api/core").OcrText> = {}) => emitWindow("ocr-text", { docId: 1, keys: [], done: 0, total: 3, state: "reading", cleared: false, ...over });
+  const openDoc = async (settings = DEFAULT_SETTINGS) => { render(<App initialSettings={settings} />); await flush(); await open("a"); await flush(); };
+  const tick = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); await flush(); };
+  const search = async (text: string) => {
+    await userEvent.keyboard("{Control>}f{/Control}");
+    await userEvent.type(screen.getByRole("searchbox", { name: "Belgede ara" }), text);
+    await tick(SEARCH_DEBOUNCE_MS);
+  };
+  const ring = () => screen.queryByRole("img", { name: /sayfalar okunuyor/i });
+  const count = () => document.querySelector(".finder .cnt")!.textContent;
+
+  it("reports the active document and page; scrolling is debounced, no identical repeats", async () => {
+    await openDoc();
+    expect(readingFocus.mock.calls).toEqual([[1, 0]]);
+    const canvas = document.querySelector<HTMLElement>(".canvas")!;
+    const scroll = (top: number) => act(async () => { canvas.scrollTop = top; fireEvent.scroll(canvas); });
+    await scroll(1200); await scroll(2400);
+    expect(readingFocus).toHaveBeenCalledTimes(1);
+    await tick(250);
+    expect(readingFocus.mock.calls).toEqual([[1, 0], [1, 2]]);
+    await scroll(2401); await tick(250);
+    expect(readingFocus).toHaveBeenCalledTimes(2);
+    await open("b");
+    expect(readingFocus.mock.lastCall).toEqual([2, 0]);
+    await userEvent.click(screen.getByRole("button", { name: "Yeni sekme" })); await flush();
+    expect(readingFocus.mock.lastCall).toEqual([null, 0]);
+  });
+
+  it("closing the last document reports null", async () => {
+    await openDoc();
+    fireEvent.click(screen.getByRole("button", { name: "Sekmeyi kapat" })); await flush();
+    expect(readingFocus.mock.lastCall).toEqual([null, 0]);
+  });
+
+  it("shows the ring after 300 ms, never says 'not found' while reading, and ends quietly", async () => {
+    hasScannedPagesMock.mockResolvedValue(true);
+    await openDoc();
+    await read({ done: 1 });
+    await search("zzz");
+    expect(ring()).toBeInTheDocument(); // okuma arama açılmadan 300 ms'yi geçti
+    expect(ring()).toHaveAccessibleName("Şimdilik sonuç yok · sayfalar okunuyor: 1 / 3");
+    expect(screen.queryByText("Sonuç bulunamadı")).toBeNull();
+    await read({ done: 3, state: "done" });
+    expect(ring()).toBeNull();
+    expect(count()).toBe("Sonuç bulunamadı");
+  });
+
+  it("no ring for a reading that ends within 300 ms", async () => {
+    hasScannedPagesMock.mockResolvedValue(true);
+    await openDoc(); await search("zzz");
+    await read(); await tick(200);
+    expect(ring()).toBeNull(); expect(count()).toBe("");
+    await read({ done: 3, state: "done" }); await tick(500);
+    expect(ring()).toBeNull();
+  });
+
+  it.each([
+    ["no scanned pages", false, {}, "reading"],
+    ["stopped", true, {}, "stopped"],
+    ["reading off", true, { ocrBackground: false }, "reading"],
+  ] as const)("no ring when %s", async (_name, scanned, settings, state) => {
+    hasScannedPagesMock.mockResolvedValue(scanned);
+    await openDoc({ ...DEFAULT_SETTINGS, ...settings });
+    await read({ state }); await tick(400);
+    await search("zzz"); await tick(400);
+    expect(ring()).toBeNull();
+    expect(count()).toBe("Sonuç bulunamadı");
+  });
+
+  it("shows the notice once, after the first page's text, and lets it expire", async () => {
+    hasScannedPagesMock.mockResolvedValue(true);
+    await openDoc();
+    await read();
+    expect(noticeBar().queryByText(NOTE)).toBeNull();
+    expect(noticeBar().queryByText(OLD)).toBeNull();
+    await read({ keys: ["k0"], done: 1 });
+    expect(noticeBar().getByText(NOTE)).toBeInTheDocument();
+    expect(noticeBar().getByRole("button", { name: "Tanı" })).toBeInTheDocument();
+    await tick(READ_NOTE_MS - 1000);
+    expect(noticeBar().getByText(NOTE)).toBeInTheDocument();
+    await tick(1100);
+    expect(noticeBar().queryByText(NOTE)).toBeNull();
+    await open("b"); fireEvent.click(screen.getByRole("tab", { name: "a.pdf" })); await flush();
+    await read({ keys: ["k1"], done: 2 });
+    expect(noticeBar().queryByText(NOTE)).toBeNull();
+  });
+
+  it("stopped reading falls back to the old text, timed", async () => {
+    hasScannedPagesMock.mockResolvedValue(true);
+    await openDoc();
+    await read({ state: "stopped" });
+    expect(noticeBar().getByText(OLD)).toBeInTheDocument();
+    await tick(NOTICE_MS + 100);
+    expect(noticeBar().queryByText(OLD)).toBeNull();
+  });
+
+  it("replaces one page's hits, also during the first pass, and keeps the current hit and the view", async () => {
+    docs.r = mk(5, "r.pdf", 45);
+    let release = () => {};
+    const gate = new Promise<void>((r) => { release = r; });
+    let readPage = false;
+    searchPages.mockImplementation(async (...a: unknown[]) => {
+      const [, , from, to] = a as number[];
+      if (from === 20 && to === 40) await gate;
+      if (from === 0 && to === 20) return [{ page: 5, rects: [rect] }];
+      if (from === 2 && to === 3 && readPage) return [{ page: 2, rects: [rect] }];
+      if (from === 5 && to === 6) return [{ page: 5, rects: [{ ...rect }] }];
+      return [];
+    });
+    render(<App initialSettings={DEFAULT_SETTINGS} />); await flush(); await open("r"); await flush();
+    await search("x");
+    expect(count()).toBe("1 / 1");
+    const canvas = document.querySelector<HTMLElement>(".canvas")!, at = canvas.scrollTop;
+    readPage = true;
+    await read({ docId: 5, keys: ["k2", "k5"], done: 2, total: 45 }); // ilk tur sürüyor: sıraya girer
+    await act(async () => release()); await flush();
+    expect(searchPages.mock.calls.slice(-2).map((c) => c.slice(2, 4))).toEqual([[2, 3], [5, 6]]);
+    expect(searchPages.mock.calls.every((c) => c[5] === true)).toBe(true);
+    expect(count()).toBe("2 / 2");
+    expect(canvas.scrollTop).toBe(at);
+  });
+
+  it("finishing without any text gives the old note", async () => {
+    hasScannedPagesMock.mockResolvedValue(true);
+    await openDoc();
+    expect(noticeBar().queryByText(OLD)).toBeNull();
+    await read({ state: "done", done: 3 });
+    expect(noticeBar().getByText(OLD)).toBeInTheDocument();
+  });
+
+  it("the note waits until an error notice is closed; cleared text takes the note back", async () => {
+    hasScannedPagesMock.mockResolvedValue(true);
+    await openDoc();
+    await open("bad");
+    const error = noticeBar().getByRole("alert");
+    await read({ keys: ["k0"], done: 1 });
+    expect(error).toBeInTheDocument();
+    expect(noticeBar().queryByText(NOTE)).toBeNull();
+    fireEvent.click(noticeBar().getByRole("button", { name: "Kapat" })); await flush();
+    expect(noticeBar().getByText(NOTE)).toBeInTheDocument();
+    await open("b");
+    await open("bad");
+    await read({ docId: 2, keys: ["k0"], done: 1 });
+    await read({ docId: 2, keys: ["k0"], cleared: true });
+    fireEvent.click(noticeBar().getByRole("button", { name: "Kapat" })); await flush();
+    expect(noticeBar().queryByText(NOTE)).toBeNull();
+  });
+
+  it.each([["on", DEFAULT_SETTINGS.ocrLang, true], ["off", DEFAULT_SETTINGS.ocrLang, false]] as const)("cleared text (reading %s) searches all pages again without emptying the list", async (_name, ocrLang, ocrBackground) => {
+    docs.r = mk(5, "r.pdf", 45);
+    searchPages.mockImplementation(async (...a: unknown[]) => (a[2] === 0 ? [{ page: 0, rects: [rect] }] : []));
+    render(<App initialSettings={{ ...DEFAULT_SETTINGS, ocrLang, ocrBackground }} />); await flush(); await open("r"); await flush();
+    await search("x");
+    searchPages.mockClear();
+    await read({ docId: 5, keys: ["k30"], total: 45, cleared: true });
+    expect(searchPages.mock.calls.map((c) => c.slice(2, 4))).toEqual([[0, 20], [20, 40], [40, 45]]);
+    expect(count()).toBe("1 / 1");
+  });
+
+  it("shows the ring while the scan query is still unanswered", async () => {
+    hasScannedPagesMock.mockReturnValue(new Promise<boolean>(() => {}));
+    await openDoc(); await search("zzz");
+    await read(); await tick(400);
+    expect(ring()).toBeInTheDocument();
+  });
+
+  it.each([["stays put after the user moved", true], ["jumps when the user has not moved", false]] as const)("a late first hit %s", async (_name, moved) => {
+    docs.r = mk(5, "r.pdf", 45);
+    let found = false;
+    searchPages.mockImplementation(async (...a: unknown[]) => (found && a[2] === 30 ? [{ page: 30, rects: [rect] }] : []));
+    render(<App initialSettings={DEFAULT_SETTINGS} />); await flush(); await open("r"); await flush();
+    await search("x");
+    const canvas = document.querySelector<HTMLElement>(".canvas")!;
+    if (moved) { await act(async () => { canvas.scrollTop = 1200; fireEvent.scroll(canvas); }); await flush(); }
+    const at = canvas.scrollTop;
+    found = true;
+    await read({ docId: 5, keys: ["k30"], done: 1, total: 45 });
+    expect(count()).toBe("1 / 1");
+    if (!moved) { expect(canvas.scrollTop).toBeGreaterThan(at); return; }
+    expect(canvas.scrollTop).toBe(at);
+    expect(document.querySelector(".hit.cur")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Önceki sonuç" })); await flush();
+    expect(canvas.scrollTop).toBeGreaterThan(at);
+  });
+});
+
+describe("background reading: first page and inserted pages", () => {
+  const rect = { x: 72, y: 90, w: 50, h: 12 };
+  const read = (over: Partial<import("./api/core").OcrText> = {}) => emitWindow("ocr-text", { docId: 1, keys: [], done: 0, total: 3, state: "reading", cleared: false, ...over });
+  const openDoc = async (name = "a") => { render(<App initialSettings={DEFAULT_SETTINGS} />); await flush(); await open(name); await flush(); };
+  const hold = () => { let release = () => {}; gateDoc1 = new Promise<void>((r) => { release = r; }); return async () => { await act(async () => release()); await flush(); }; };
+
+  it("reports a document only after its first page is painted, releasing the previous one meanwhile", async () => {
+    await openDoc("b");
+    const release = hold();
+    await open("a");
+    expect(readingFocus.mock.calls).toEqual([[2, 0], [null, 0]]);
+    await release();
+    expect(readingFocus.mock.lastCall).toEqual([1, 0]);
+    // Çizilmiş belgeye dönüş hemen bildirilir, yeni çizimi beklemez.
+    hold();
+    fireEvent.click(screen.getByRole("tab", { name: "b.pdf" })); await flush();
+    readingFocus.mockClear();
+    fireEvent.click(screen.getByRole("tab", { name: "a.pdf" })); await flush();
+    expect(readingFocus.mock.calls).toEqual([[1, 0]]);
+  });
+
+  it("starts reading after a first page that fails to render", async () => {
+    gateDoc1 = Promise.reject(new CoreError("internal"));
+    gateDoc1.catch(() => {});
+    await openDoc();
+    expect(readingFocus.mock.calls).toEqual([[1, 0]]);
+  });
+
+  it("releases a reloaded document (PDF or converted UDF) until it is painted again", async () => {
+    await openDoc();
+    fileStatus.mockResolvedValue("changed");
+    await act(async () => { await vi.advanceTimersByTimeAsync(FILE_CHECK_MS); }); await flush();
+    const release = hold();
+    readingFocus.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Yeniden yükle" })); await flush();
+    expect(readingFocus.mock.calls).toEqual([[null, 0]]);
+    await release();
+    expect(readingFocus.mock.calls).toEqual([[null, 0], [1, 0]]);
+  });
+
+  it("reports null on a Markdown tab", async () => {
+    await openDoc();
+    takePendingPaths.mockResolvedValueOnce(["D:\\n\\not.md"]);
+    await act(async () => onOpenPath()); await flush();
+    expect(readingFocus.mock.lastCall).toEqual([null, 0]);
+  });
+
+  it("asks about scanned pages again after an insertion, not after a rotation, and waits for the new pages", async () => {
+    const keys = ["0:0:0", "0:1:0", "0:2:0"];
+    docs.a = { ...docs.a, keys, renderKeys: keys, canUndo: true };
+    const rotated = ["0:0:90", "0:1:0", "0:2:0"], inserted = [...rotated, "1:0:0"];
+    undoPages.mockResolvedValueOnce({ ...docs.a, keys: rotated, renderKeys: rotated })
+      .mockResolvedValueOnce({ ...docs.a, keys: inserted, renderKeys: inserted, pageCount: 4, pages: [...docs.a.pages, docs.a.pages[0]] });
+    searchPages.mockResolvedValue([]);
+    await openDoc();
+    await read({ state: "done", done: 3 });
+    expect(hasScannedPagesMock).toHaveBeenCalledTimes(1);
+    const undo = async () => { fireEvent.click(screen.getByRole("button", { name: "Geri al" })); await flush(); };
+    await undo();
+    expect(hasScannedPagesMock).toHaveBeenCalledTimes(1);
+    hasScannedPagesMock.mockResolvedValue(true);
+    await undo();
+    expect(hasScannedPagesMock).toHaveBeenCalledTimes(2);
+    await userEvent.keyboard("{Control>}f{/Control}");
+    await userEvent.type(screen.getByRole("searchbox", { name: "Belgede ara" }), "zzz");
+    await act(async () => { await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS + 400); }); await flush();
+    expect(screen.queryByText("Sonuç bulunamadı")).toBeNull();
+    expect(screen.getByRole("img", { name: /sayfalar okunuyor/i })).toBeInTheDocument();
+    expect(noticeBar().queryByText(/taranmış/i)).toBeNull(); // eski "done" eski notu çıkarmaz
+    searchPages.mockResolvedValue([{ page: 3, rects: [rect] }]);
+    await read({ keys: ["1:0:0"], done: 4, total: 4, state: "done" });
+    expect(noticeBar().getByText(/Taranmış belge: metin seçilebilir/)).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: /sayfalar okunuyor/i })).toBeNull();
+  });
+
+  it("asks about scanned pages again after a reload from disk", async () => {
+    await openDoc();
+    await read({ state: "done", done: 3 });
+    expect(hasScannedPagesMock).toHaveBeenCalledTimes(1);
+    hasScannedPagesMock.mockResolvedValue(true);
+    reloadDocument.mockImplementation(async () => ({ ...docs.a, keys: [...docs.a.keys] })); // gerçek komut her yüklemede yeni dizi döndürür
+    fileStatus.mockResolvedValue("changed");
+    await act(async () => { await vi.advanceTimersByTimeAsync(FILE_CHECK_MS); }); await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Yeniden yükle" })); await flush();
+    expect(hasScannedPagesMock).toHaveBeenCalledTimes(2);
+    await read();
+    await userEvent.keyboard("{Control>}f{/Control}");
+    await userEvent.type(screen.getByRole("searchbox", { name: "Belgede ara" }), "zzz");
+    await act(async () => { await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS + 400); }); await flush();
+    expect(screen.getByRole("img", { name: /sayfalar okunuyor/i })).toBeInTheDocument();
   });
 });

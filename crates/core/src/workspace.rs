@@ -119,7 +119,15 @@ impl Drop for Secret {
     }
 }
 
+/// Süreç içinde tekil: kaynak kimliği (dizideki yer) yeniden kullanılır, içerik kimliği kullanılmaz.
+fn next_uid() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(crate) struct Source {
+    /// İçerik değişince yenilenir; okunan metin buna bağlıdır.
+    pub uid: u64,
     pub doc: Document,
     pub path: PathBuf,
     pub password: Option<Secret>,
@@ -175,6 +183,8 @@ pub(crate) struct Workspace {
     /// Yazı tipi yüzleri bu iş parçacığında bir kez yüklenir; ölçüm ve çizim paylaşır.
     pub(crate) fonts: std::cell::RefCell<crate::render::marks_draw::FontFaces>,
     edit_lines_cache: std::cell::RefCell<Option<(PageRef, crate::EditLines)>>,
+    /// Arka planda okunan metin (`ocr/background.rs`); yalnız işçinin sayfa metni ve arama istekleri okur.
+    pub(crate) read_text: crate::ocr::ReadText,
     pub(crate) backup_limit: u64,
     pub signed: bool,
     /// Geçerli dosyanın kaynağı: taban, şifre ve yer imleri ondan gelir (Kaydet sonrası yeni kaynağa geçer).
@@ -230,7 +240,7 @@ impl EstimateSource {
             }
         };
         let doc = Document::open_shared(bytes.clone(), password)?;
-        Ok(Source { doc, path: self.path, password: self.password, needs_password: self.needs_password,
+        Ok(Source { uid: next_uid(), doc, path: self.path, password: self.password, needs_password: self.needs_password,
             encryption: self.encryption, stamp: self.stamp, sizes: self.sizes, bytes: Some(bytes), lineage: self.lineage, ocr_origin: self.ocr_origin,
             page_info_settings: self.page_info_settings })
     }
@@ -254,7 +264,7 @@ impl EstimateSnapshot {
             crate::produce::check_estimate(Some(cancelled))?;
             match source {
                 Some(source) => source.open(),
-                None => Ok(Source { doc: placeholder(), path: PathBuf::new(), password: None, needs_password: false,
+                None => Ok(Source { uid: next_uid(), doc: placeholder(), path: PathBuf::new(), password: None, needs_password: false,
                     encryption: None, stamp: None, sizes: Vec::new(), bytes: Some(Arc::default()), lineage: false, ocr_origin: None,
                     page_info_settings: None }),
             }
@@ -287,7 +297,7 @@ pub(crate) fn open_source(path: PathBuf, password: Option<Secret>) -> Result<Sou
     // shortcut: tüm sayfa boyutları açılışta okunur; on binlerce sayfalı belgede açılışı yavaşlatırsa tembel okumaya geç.
     let sizes = page_sizes(&doc)?;
     let encryption = source_encryption(&doc)?;
-    Ok(Source { doc, path, password, needs_password, encryption, stamp, sizes, bytes: None, lineage: false, ocr_origin: None,
+    Ok(Source { uid: next_uid(), doc, path, password, needs_password, encryption, stamp, sizes, bytes: None, lineage: false, ocr_origin: None,
         page_info_settings: None })
 }
 
@@ -310,7 +320,7 @@ pub(crate) fn backup_source(b: Arc<Vec<u8>>, path: PathBuf, password: Option<Sec
         None => page_sizes(&doc)?,
     };
     let encryption = source_encryption(&doc)?;
-    Ok(Source { doc, path, password, needs_password, encryption, stamp: None, sizes, bytes: Some(b), lineage, ocr_origin: None,
+    Ok(Source { uid: next_uid(), doc, path, password, needs_password, encryption, stamp: None, sizes, bytes: Some(b), lineage, ocr_origin: None,
         page_info_settings })
 }
 
@@ -423,7 +433,7 @@ impl Workspace {
         Workspace {
             page_uids, next_page_uid, page_info: Arc::default(), page_info_preview: None,
             page_info_generation: None, page_info_revision: 0, page_info_layout: Layout::default(), preview_layout: Layout::default(),
-            sources: vec![source], list, history: History::default(), signed, primary: 0, edit_lines_cache: Default::default(), corrected_sources: Arc::default(),
+            sources: vec![source], list, history: History::default(), signed, primary: 0, edit_lines_cache: Default::default(), read_text: Default::default(), corrected_sources: Arc::default(),
             field_snapshot: Arc::default(), field_rev: HashMap::new(), field_store: FieldStore::default(), mark_snapshot: Arc::default(), drafts: Arc::default(), applied: Arc::default(), next_draft: 0, mark_rev: HashMap::new(), rev_counter: 0, mark_store: MarkStore::default(), fonts: Default::default(), backup_limit: BACKUP_LIMIT_BYTES,
             recovered, encryption_policy, stale_save_at_primary: false,
         }
@@ -477,6 +487,7 @@ impl Workspace {
         self.stale_save_at_primary = false;
         self.sources = vec![fresh];
         self.edit_lines_cache.get_mut().take();
+        self.read_text.clear();
         self.primary = 0;
         self.recovered = None;
         self.load_file_page_info();
@@ -559,6 +570,11 @@ impl Workspace {
     /// Ne geçerli listede ne geri alma/yineleme adımlarında geçen bellek kaynağını bırakır; sıra numaraları kaymasın diye
     /// yuva boş bir yer tutucu olarak kalır (`bytes` boş: bırakılmış).
     pub fn release_unreferenced(&mut self) {
+        if !self.read_text.is_empty() {
+            // Okunan metin yalnız listede ya da geri alma/yinelemede duran kaynaklar için tutulur.
+            let used: HashSet<u64> = self.list.iter().chain(self.history.pages()).map(|r| self.sources[r.source as usize].uid).collect();
+            self.read_text.retain(|key, _| used.contains(&key.0));
+        }
         if !self.mark_store.images.is_empty() {
             let before = Arc::clone(&self.mark_snapshot);
             let used = self.referenced_images();
@@ -750,6 +766,7 @@ impl Workspace {
             None
         };
         let old_lineage = self.sources[p].lineage;
+        let old_uid = self.sources[p].uid;
         let old_sizes = self.sources[p].sizes.clone();
         let old_pw = self.sources[p].password.as_ref().map(|s| s.dup());
         let old_page_info = self.sources[p].page_info_settings.clone();
@@ -799,7 +816,9 @@ impl Workspace {
             self.encryption_policy = placed.policy;
             self.stale_save_at_primary = false;
             // `write` kaynağı yeniden açtı (liste özdeşlik, geçmiş boş); eski içerik bellekten ayrı bir kaynak olur.
-            let old = backup.and_then(|b| backup_source(b, cur, old_pw, Some(old_sizes), old_lineage, old_page_info).ok());
+            // Yedek aynı içeriktir: kimliği korunur, geri alınca yeniden okunmaz.
+            let old = backup.and_then(|b| backup_source(b, cur, old_pw, Some(old_sizes), old_lineage, old_page_info).ok())
+                .map(|old| Source { uid: old_uid, ..old });
             if placed.reopened == Some(false) {
                 if let Some(old) = old {
                     self.sources[p] = old;
@@ -831,6 +850,7 @@ impl Workspace {
                     self.encryption_policy = placed.policy;
                     self.stale_save_at_primary = false;
                     s.lineage = true;
+                    self.carry_read_text(&self.list.clone(), s.uid);
                     Some(s)
                 }
                 Err(_) => {
@@ -1402,6 +1422,28 @@ impl Workspace {
     pub fn apply(&mut self, pages: Vec<PageRef>) -> Result<DocInfo, CoreError> {
         let uids = self.uids_for_refs(&pages);
         self.apply_with_uids(pages, uids)
+    }
+
+    /// Yazılan dosyanın `i`. sayfası `pages[i]`dir: okunan metin yeni kaynağa taşınır. İçeriği kayıtta değişen sayfa (silme,
+    /// sayfa bilgisi, sayfaya basılan ekleme) taşınmaz, yeniden okunur. Kaynaklar henüz eski olmalıdır.
+    pub(crate) fn carry_read_text(&mut self, pages: &[PageRef], new_uid: u64) {
+        // Sayfa bilgisi sırası listeye göredir: başka bir listeyle yazımda hiçbir şey taşınmaz.
+        if pages != self.list || self.page_info.foreign_removal {
+            return;
+        }
+        for (i, r) in pages.iter().enumerate() {
+            let source = &self.sources[r.source as usize];
+            if source.page_info_settings.is_some() || self.page_overlay(Some(i), false).is_some()
+                || self.applied.iter().any(|a| a.page == (r.source, r.page))
+                || self.mark_snapshot.contains_key(&(r.source, r.page))
+            {
+                continue;
+            }
+            // Kayıt görünüm dönüşünü sayfaya işler: yeni sayfanın çerçevesi aynı, dönüşü 0.
+            if let Some(lines) = self.read_text.get(&(source.uid, r.page, r.rotation)).cloned() {
+                self.read_text.insert((new_uid, i as u32, 0), lines);
+            }
+        }
     }
 
     pub(crate) fn replace_written_pages(&mut self, pages: &[PageRef], source: u32, count: u32) {
@@ -2249,6 +2291,7 @@ impl Workspace {
         self.load_marks(key)?;
         self.history.push(self.state());
         let new_source = self.replace_source(page.source, copy);
+        self.carry_to_copy(page.source, new_source, &[page.page]);
         let new_key = (new_source, page.page);
         if add_box {
             let mut marks = self.mark_snapshot.as_ref().clone();

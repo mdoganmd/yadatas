@@ -1,0 +1,220 @@
+diff --git a/build.rs b/build.rs
+index 77f5481..0be79ae 100644
+--- a/build.rs
++++ b/build.rs
+@@ -38,6 +38,9 @@ fn run() -> Result<()> {
+     println!("cargo:rerun-if-changed=wrapper/archive.c");
+     println!("cargo:rerun-if-changed=wrapper/story.c");
+     println!("cargo:rerun-if-changed=wrapper/ccitt.c");
++    println!("cargo:rerun-if-changed=wrapper/ocr.c");
++    println!("cargo:rerun-if-changed=mupdf/source/fitz/tessocr.cpp");
++    println!("cargo:rerun-if-changed=mupdf/thirdparty/tesseract/src/ccutil/errcode.cpp");
+     println!("cargo:rerun-if-changed=mupdf/source/html/html-layout.c");
+     println!("cargo:rerun-if-changed=mupdf/source/pdf/pdf-font-add.c");
+     println!("cargo:rerun-if-changed=mupdf/source/html/css-apply.c");
+diff --git a/mupdf/source/fitz/tessocr.cpp b/mupdf/source/fitz/tessocr.cpp
+index a2adc7c..b02af20 100644
+--- a/mupdf/source/fitz/tessocr.cpp
++++ b/mupdf/source/fitz/tessocr.cpp
+@@ -357,6 +357,117 @@ void ocr_recognise(fz_context *ctx,
+ 		fz_rethrow(ctx);
+ }
+ 
++#if TESSERACT_MAJOR_VERSION >= 5
++
++/* yadatas */
++typedef struct {
++	int (*cancelled)(void *arg);
++	void *arg;
++} yadatas_cancel;
++
++static bool
++yadatas_do_cancel(void *cancel_this, int words)
++{
++	yadatas_cancel *c = (yadatas_cancel *)cancel_this;
++	return c->cancelled(c->arg) != 0;
++}
++
++static bool
++yadatas_no_file(const char *filename, std::vector<char> *data)
++{
++	return false;
++}
++
++void ocr_yadatas_page(fz_context *ctx,
++		const char *data,
++		int data_size,
++		const char *language,
++		int pageseg_mode,
++		unsigned int *pixels,
++		int width,
++		int height,
++		int (*cancelled)(void *arg),
++		void (*word)(void *arg, int new_line, const int *bbox, const char *utf8),
++		void *arg)
++{
++	/* No object with a destructor may live in this frame: fz_throw longjmps. */
++	Pix *image = NULL;
++	const char *error = NULL;
++
++	fz_set_leptonica_mem(ctx);
++	try
++	{
++		tesseract::TessBaseAPI *api = new tesseract::TessBaseAPI();
++		/* The api is deliberately leaked if anything below throws: the
++		 * destructor of a half built engine may assert, which terminates. */
++		if (api->Init(data, data_size, language, tesseract::OEM_LSTM_ONLY,
++				NULL, 0, NULL, NULL, false, &yadatas_no_file))
++			error = "Tesseract language initialisation failed";
++		else if ((image = pixCreateHeader(width, height, 8)) == NULL)
++			error = "Tesseract image creation failed";
++		else
++		{
++			yadatas_cancel cancel = { cancelled, arg };
++			ETEXT_DESC monitor;
++			int new_line = 1;
++
++			pixSetData(image, (l_uint32 *)pixels);
++			pixSetPadBits(image, 1);
++			pixSetXRes(image, 300);
++			pixSetYRes(image, 300);
++			api->SetVariable("debug_file", "NUL");
++			api->SetPageSegMode((tesseract::PageSegMode)pageseg_mode);
++			api->SetImage(image);
++			monitor.cancel = yadatas_do_cancel;
++			monitor.cancel_this = &cancel;
++
++			if (api->Recognize(&monitor) < 0)
++			{
++				if (!cancelled(arg))
++					error = "OCR recognise failed";
++			}
++			else if (tesseract::ResultIterator *it = api->GetIterator())
++			{
++				do
++				{
++					int box[4];
++					if (it->IsAtBeginningOf(tesseract::RIL_TEXTLINE))
++						new_line = 1;
++					if (it->Empty(tesseract::RIL_WORD) ||
++						!it->BoundingBox(tesseract::RIL_WORD, box, box+1, box+2, box+3))
++						continue;
++					char *text = it->GetUTF8Text(tesseract::RIL_WORD);
++					if (text && text[0])
++					{
++						word(arg, new_line, box, text);
++						new_line = 0;
++					}
++					delete[] text;
++				}
++				while (it->Next(tesseract::RIL_WORD));
++				delete it;
++			}
++		}
++		delete api;
++	}
++	catch (...)
++	{
++		error = "Tesseract failed";
++	}
++
++	/* The data is the caller's: detach it before the header goes. */
++	if (image != NULL)
++	{
++		pixSetData(image, NULL);
++		pixDestroy(&image);
++	}
++	fz_clear_leptonica_mem(ctx);
++	if (error != NULL)
++		fz_throw(ctx, FZ_ERROR_LIBRARY, "%s", error);
++}
++
++#endif
++
+ }
+ 
+ #endif
+diff --git a/mupdf/source/fitz/tessocr.h b/mupdf/source/fitz/tessocr.h
+index 89d221f..6a0c04f 100644
+--- a/mupdf/source/fitz/tessocr.h
++++ b/mupdf/source/fitz/tessocr.h
+@@ -45,4 +45,19 @@ void ocr_recognise(fz_context *ctx,
+ 				int progress),
+ 		void *arg);
+ 
++/* yadatas: one page with traineddata from memory. pixels is 8 bit grey in leptonica
++ * word order, width a multiple of 4. Never touches the disk for language data.
++ * word() gets the words in reading order; it and cancelled() must not throw. */
++void ocr_yadatas_page(fz_context *ctx,
++		const char *data,
++		int data_size,
++		const char *language,
++		int pageseg_mode,
++		unsigned int *pixels,
++		int width,
++		int height,
++		int (*cancelled)(void *arg),
++		void (*word)(void *arg, int new_line, const int *bbox, const char *utf8),
++		void *arg);
++
+ #endif
+diff --git a/mupdf/thirdparty/tesseract/src/ccutil/errcode.cpp b/mupdf/thirdparty/tesseract/src/ccutil/errcode.cpp
+index a67aba5..405983f 100644
+--- a/mupdf/thirdparty/tesseract/src/ccutil/errcode.cpp
++++ b/mupdf/thirdparty/tesseract/src/ccutil/errcode.cpp
+@@ -24,6 +24,7 @@
+ #include <cstring>
+ #include <iostream> // for std::cerr
+ #include <sstream>  // for std::stringstream
++#include <stdexcept> // for std::runtime_error
+ 
+ namespace tesseract {
+ 
+@@ -70,17 +71,8 @@ void ERRCODE::error(         // handle error
+       return; // report only
+     case TESSEXIT:
+     case ABORT:
+-#if !defined(NDEBUG)
+-      // Create a deliberate abnormal exit as the stack trace is more useful
+-      // that way. This is done only in debug builds, because the
+-      // error message "segmentation fault" confuses most normal users.
+-#  if defined(__GNUC__)
+-      __builtin_trap();
+-#  else
+-      *reinterpret_cast<int *>(0) = 0;
+-#  endif
+-#endif
+-      abort();
++      // yadatas: abort() would close the whole app; ocr_yadatas_page catches this.
++      throw std::runtime_error(msg.str());
+     default:
+       BADERRACTION.error("error", ABORT);
+   }
+diff --git a/wrapper/ocr.c b/wrapper/ocr.c
+new file mode 100644
+index 0000000..3c17809
+--- /dev/null
++++ b/wrapper/ocr.c
+@@ -0,0 +1,11 @@
++#include "internal.h"
++#include "../mupdf/source/fitz/tessocr.h"
++
++/* Bellekteki dil verisiyle bir sayfa okur. Cagri fz_try icindedir; longjmp Rust'a sizmaz. */
++void mupdf_ocr_yadatas(fz_context *ctx, const unsigned char *data, size_t len, const char *language, int pageseg_mode,
++    uint32_t *pixels, int width, int height, int (*cancelled)(void *), void (*word)(void *, int, const int *, const char *),
++    void *arg, mupdf_error_t **errptr)
++{
++    TRY_CATCH_VOID(ocr_yadatas_page(ctx, (const char *)data, (int)len, language, pageseg_mode,
++        pixels, width, height, cancelled, word, arg));
++}
+diff --git a/wrapper/wrapper.h b/wrapper/wrapper.h
+index 3ecee4c..8c54966 100644
+--- a/wrapper/wrapper.h
++++ b/wrapper/wrapper.h
+@@ -18,3 +18,6 @@ int mupdf_load_tiff_subimage_count(fz_context *ctx, const unsigned char *bytes,
+ void mupdf_load_tiff_info_subimage(fz_context *ctx, const unsigned char *bytes, size_t len, int index,
+     uint32_t *width, uint32_t *height, struct mupdf_error **errptr);
+ fz_image *mupdf_load_tiff_subimage(fz_context *ctx, const unsigned char *bytes, size_t len, int index, struct mupdf_error **errptr);
++void mupdf_ocr_yadatas(fz_context *ctx, const unsigned char *data, size_t len, const char *language, int pageseg_mode,
++    uint32_t *pixels, int width, int height, int (*cancelled)(void *), void (*word)(void *, int, const int *, const char *),
++    void *arg, struct mupdf_error **errptr);

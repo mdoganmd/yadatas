@@ -104,6 +104,7 @@ foreach ($p in Get-ChildItem $patchDir -Filter '*.patch' | Sort-Object @{ Expres
         'redact-anomaly-counter.patch' { 27 }
         'story-restart-root-crash.patch' { 28 } # story-layout sonrası
         'stext-stroke-widen-once.patch' { 29 }
+        'ocr-memory-data.patch' { 30 } # g4-encoder ile aynı build.rs satırlarına dayanır
         default { 0 }
     }
 } }, Name) {
@@ -132,6 +133,7 @@ $checks = @{
         'cargo:rerun-if-changed=mupdf/thirdparty/extract/src/extract.c',
         'cargo:rerun-if-changed=wrapper/story.c',
         'cargo:rerun-if-changed=wrapper/ccitt.c',
+        'cargo:rerun-if-changed=wrapper/ocr.c',
         'cargo:rerun-if-changed=mupdf/source/html/html-layout.c',
         'cargo:rerun-if-changed=mupdf/source/pdf/pdf-font-add.c',
         'cargo:rerun-if-changed=mupdf/source/html/css-apply.c',
@@ -147,6 +149,9 @@ $checks = @{
     'wrapper/text.c'               = 'mupdf_show_string'
     'wrapper/archive.c'            = 'mupdf_read_archive_entry'
     'wrapper/ccitt.c'              = 'mupdf_compress_ccitt_fax_g4'
+    'wrapper/ocr.c'                = 'mupdf_ocr_yadatas'
+    'mupdf/source/fitz/tessocr.cpp' = 'ocr_yadatas_page'
+    'mupdf/thirdparty/tesseract/src/ccutil/errcode.cpp' = 'throw std::runtime_error(msg.str());'
     'wrapper/story.c'              = @('mupdf_new_story', 'mupdf_place_story', 'mupdf_story_positions', 'mupdf_tree_archive_add_data', 'fz_story_restart_key')
     'wrapper/wrapper.h'            = @('mupdf_pdf_rewrite_images', 'mupdf_os_random_32',
         'mupdf_new_buffer_from_pixmap_as_jpeg', 'mupdf_load_tiff_subimage_count',
@@ -197,6 +202,7 @@ foreach ($f in $checks.Keys) {
 $forbidden = @{
     'mupdf/source/pdf/pdf-image-rewriter.c' = 'pdf_filter_annot_contents' # yeniden yazıcı görünüm akışlarını süzmez
     'mupdf/source/fitz/random.c'            = @('CryptAcquireContextA', 'srand(') # saate bağlı zayıf yedek yok
+    'mupdf/thirdparty/tesseract/src/ccutil/errcode.cpp' = 'abort();' # ASSERT_HOST süreci kapatmaz
     'mupdf/source/html/css-apply.c'         = @('fz_open_file', 'fz_try_open_file') # diskten yazı tipi yok
     'mupdf/source/fitz/stext-device.c'      = 'fz_adjust_rect_for_stroke(ctx' # çizgi kutusu iki kez genişletilmez
     'mupdf/source/pdf/pdf-op-filter.c'      = @('mcid_char', 'removed_space', # silinen metnin etiketi strip_tag_list ile kalkar

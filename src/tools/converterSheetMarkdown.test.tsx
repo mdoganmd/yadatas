@@ -12,7 +12,6 @@ const ipc = vi.hoisted(() => ({
   md: vi.fn<(job: BatchMarkdownJob, jobId: string) => Promise<BatchMarkdownResult>>(),
   listenExp: vi.fn<(cb: (event: BatchTextProgress<BatchExportOutcome>) => void, jobId: string) => Promise<() => void>>(),
   listenMd: vi.fn<(cb: (event: BatchMarkdownProgress) => void, jobId: string) => Promise<() => void>>(),
-  langs: vi.fn(async () => ({ tr: true, en: true })),
   open: vi.fn<(path: string, password?: string) => Promise<{ docId: number; pageCount: number; signed: boolean; encrypted: boolean }>>(),
   cancel: vi.fn(async (_jobId: string) => {}),
   sizes: vi.fn<(paths: string[]) => Promise<(number | null)[]>>(),
@@ -21,7 +20,7 @@ const ipc = vi.hoisted(() => ({
 vi.mock("../api/core", async (orig) => ({
   ...await orig<typeof import("../api/core")>(),
   batchExport: ipc.exp, batchMarkdownPdf: ipc.md, onBatchExportProgress: ipc.listenExp, onBatchMarkdownProgress: ipc.listenMd,
-  cancelConvert: ipc.cancel, fileSizes: ipc.sizes, ocrLanguages: ipc.langs, openWorkspace: ipc.open, closeDocument: vi.fn(async () => {}),
+  cancelConvert: ipc.cancel, fileSizes: ipc.sizes, openWorkspace: ipc.open, closeDocument: vi.fn(async () => {}),
   documentProperties: vi.fn(async () => ({ fileSize: 1024 })), openOutputFolder: vi.fn(async () => {}),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: ipc.pick }));
@@ -72,7 +71,7 @@ it("PDF → Markdown: two switches on by default, drop hint, output note and the
   expect(screen.getByText("Tekrarlayan üst bilgi, alt bilgi ve sayfa numaralarını atlar.")).toBeVisible();
   expect(screen.getByText("Çıktı: <ad>.md · görseller varsa <ad>_gorseller klasörüne konur.")).toBeVisible();
   expect(screen.getByText("ya da tıklayıp dosya seçin · her PDF, <ad>.md dosyasına dönüştürülür")).toBeVisible();
-  ipc.exp.mockResolvedValueOnce({ cancelled: false, missingLangs: [], outcomes: [expWritten("D:\\Out\\a.md")] });
+  ipc.exp.mockResolvedValueOnce({ cancelled: false, outcomes: [expWritten("D:\\Out\\a.md")] });
   await add("C:\\a.pdf");
   await runAll();
   expect(ipc.exp.mock.lastCall![0]).toEqual({ inputs: [{ path: "C:\\a.pdf", password: undefined }], outDir: "D:\\Out", kind: "md", ocr: true, stripHeaders: true, language: "tr" });
@@ -85,7 +84,7 @@ it("PDF → Markdown: the strip switch reaches the call and is remembered; Engli
   fireEvent.click(radio("PDF → Markdown"));
   fireEvent.click(screen.getByRole("switch", { name: "Remove headers and footers" }));
   expect(prefs).toHaveBeenLastCalledWith({ markdown: { stripHeaders: false } });
-  ipc.exp.mockResolvedValueOnce({ cancelled: false, missingLangs: [], outcomes: [expWritten("D:\\Out\\a.md")] });
+  ipc.exp.mockResolvedValueOnce({ cancelled: false, outcomes: [expWritten("D:\\Out\\a.md")] });
   await add("C:\\a.pdf");
   await waitFor(() => expect(screen.getByRole("button", { name: "Convert" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "Convert" }));
@@ -94,7 +93,7 @@ it("PDF → Markdown: the strip switch reaches the call and is remembered; Engli
 });
 
 it("PDF → Markdown finished notes: OCR, no password, empty, failed images", async () => {
-  ipc.exp.mockResolvedValueOnce({ cancelled: false, missingLangs: [], outcomes: [
+  ipc.exp.mockResolvedValueOnce({ cancelled: false, outcomes: [
     expWritten("D:\\Out\\scan.md", { ocrPages: 2 }), expWritten("D:\\Out\\enc.md"), expWritten("D:\\Out\\img.md", { failedImages: 3 }), expWritten("D:\\Out\\void.md", { empty: true }),
   ] });
   ipc.open.mockImplementation(async (path) => ({ docId: 1, pageCount: 4, signed: false, encrypted: /enc/.test(path) }));
@@ -229,7 +228,7 @@ it("'Yeni dönüştürme' keeps the type and the Markdown options", async () => 
 });
 
 it("Word and text exports keep their calls (no Markdown fields) and their notes (I10)", async () => {
-  ipc.exp.mockResolvedValueOnce({ cancelled: false, missingLangs: [], outcomes: [expWritten("D:\\Out\\enc.docx", { failedImages: 5 })] });
+  ipc.exp.mockResolvedValueOnce({ cancelled: false, outcomes: [expWritten("D:\\Out\\enc.docx", { failedImages: 5 })] });
   ipc.open.mockResolvedValue({ docId: 1, pageCount: 4, signed: false, encrypted: true });
   const { unmount } = show();
   fireEvent.click(radio("PDF → Word"));
@@ -243,7 +242,7 @@ it("Word and text exports keep their calls (no Markdown fields) and their notes 
   expect(row("enc.pdf")).not.toHaveTextContent("resim çıkarılamadı");
   unmount();
 
-  ipc.exp.mockResolvedValueOnce({ cancelled: false, missingLangs: [], outcomes: [expWritten("D:\\Out\\enc.txt")] });
+  ipc.exp.mockResolvedValueOnce({ cancelled: false, outcomes: [expWritten("D:\\Out\\enc.txt")] });
   show();
   fireEvent.click(radio("PDF → metin"));
   expect(screen.getByText("Taranmış sayfalar da metne dökülür.")).toBeVisible();

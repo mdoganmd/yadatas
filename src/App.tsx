@@ -6,7 +6,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { flushSync } from "react-dom";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getVersion } from "@tauri-apps/api/app";
-import { applyDraft, cancelPrint, clearHistory, closeDocument, CoreError, DEFAULT_SETTINGS, documentProperties, drafts, erase, fileStatus, formInfo, getSettings, isMainWindow, newWindow, ocrLanguages, type OcrLanguages, recoveryDelete, recoveryDiscardOpen, recoveryList, recoveryOpen, reloadDocument, type DocInfo, type DraftOp, type DraftView, type ErrorCode, listRecent, mdOpen, openDocument, openExternal, type PageBitmap, type PageLink, type RecentDoc, type RecoveryItemDto, redoPages, type Settings, updateSettings, takePendingPaths, takeStartupDocument, undoPages, updatePosition, windowClosing, windowOpen, onUpdateClose, updateCloseBegin, updateCloseRefused, windowBusy } from "./api/core";
+import { applyDraft, cancelPrint, clearHistory, closeDocument, CoreError, DEFAULT_SETTINGS, documentProperties, drafts, erase, fileStatus, formInfo, getSettings, isMainWindow, newWindow, recoveryDelete, recoveryDiscardOpen, recoveryList, recoveryOpen, reloadDocument, type DocInfo, type DraftOp, type DraftView, type ErrorCode, listRecent, mdOpen, openDocument, openExternal, type PageBitmap, type PageLink, type RecentDoc, type RecoveryItemDto, redoPages, type SearchHit, type Settings, updateSettings, takePendingPaths, takeStartupDocument, undoPages, updatePosition, windowClosing, windowOpen, onUpdateClose, updateCloseBegin, updateCloseRefused, windowBusy } from "./api/core";
 import { RecoveryCard } from "./recovery/RecoveryCard";
 import { setLang, t, type MessageKey } from "./i18n";
 import { Home } from "./home/Home";
@@ -30,6 +30,7 @@ import { RedactToolbar } from "./redact/RedactToolbar";
 import { initialRedactState, type DraftOverlay, type RedactState } from "./redact/redact";
 import { Rail } from "./shell/Rail";
 import { useOcr } from "./ocr/useOcr";
+import { useReading, useRingDelay } from "./ocr/useReading";
 import { Dialog } from "./shell/Dialog";
 import { SignatureCard } from "./udf/SignatureCard";
 import type { ToolId } from "./shell/tools";
@@ -41,7 +42,7 @@ import { pushJump, step } from "./tabs/history";
 import { activeTab, mdEditorStale, newMdName, openTargetId, TAB_SOFT_LIMIT, tabWithDoc, type HomeTool, type ViewPos } from "./tabs/tabs";
 import type { JumpTarget } from "./viewer/layout";
 import { useTabs } from "./tabs/useTabs";
-import { CACHE_BUDGET_BYTES, LruCache } from "./viewer/cache";
+import { baseKey, CACHE_BUDGET_BYTES, LruCache } from "./viewer/cache";
 import { redactionErrorMessage } from "./tools/output";
 import { FindBar } from "./search/FindBar";
 import { firstHitFrom, hitPages, SEARCH_MAX_HITS, stepHit } from "./search/search";
@@ -199,7 +200,7 @@ function WindowApp({ settings, setSettingsState }: {
   const show = useCallback((text: string, fromDoc: boolean, o: NoticeOpts = {}) => {
     const kind = o.kind ?? "info";
     formCur.current = null; // başka bir uyarı görünen form uyarısının yerini alır; sıra o bitince sürer
-    setNoticeBox({ id: ++noticeId.current, text, kind, action: o.action, sticky: kind === "error" || !!o.sticky, fromDoc, sub: o.sub, closable: o.closable, alert: o.alert, lead: o.lead, onClose: o.onClose, wrap: o.wrap });
+    setNoticeBox({ id: ++noticeId.current, text, kind, action: o.action, sticky: kind === "error" || !!o.sticky, fromDoc, sub: o.sub, closable: o.closable, alert: o.alert, lead: o.lead, onClose: o.onClose, wrap: o.wrap, fit: o.fit, ms: o.ms });
   }, []);
   const setNotice = useCallback((text: string | null, opts?: NoticeOpts) => { if (text === null) setNoticeBox(null); else show(text, false, opts); }, [show]);
   const setDocNotice = useCallback((text: string | null, docId: number, opts?: NoticeOpts) => { if (docId !== activeDocId.current) return; if (text === null) setNoticeBox(null); else show(text, true, opts); }, [show]);
@@ -210,6 +211,7 @@ function WindowApp({ settings, setSettingsState }: {
   const [jumpTo, setJumpTo] = useState<JumpTarget | null>(null);
   const [hover, setHover] = useState<string | null>(null); // bağlantı üzerindeki metin: uyarının yerini alır, süresini etkilemez
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [tipsTab, setTipsTab] = useState<number | null>(null); // Markdown ipuçları kartının açık olduğu sekme
   const [saveOptionTarget, setSaveOptionTarget] = useState<{ tool: "compress" | "security"; tabId: number; docId: number } | null>(null);
   // Sayfaları düzenle pencereleri sekmeye aittir: başka sekmeye geçilince gizlenir, taslak korunur; sekme kapanınca ya da belge değişince kapanır.
   const [organizeTabs, setOrganizeTabs] = useState<{ tabId: number; docId: number }[]>([]);
@@ -368,6 +370,8 @@ function WindowApp({ settings, setSettingsState }: {
   const doc = tab?.kind === "doc" ? tab.doc : null;
   const mdTab = tab?.kind === "md";
   const mdEdit = mdTab && tab?.md?.mode === "edit";
+  const tipsOpen = mdEdit && tipsTab === tab?.id;
+  useEffect(() => { setTipsTab((id) => (mdEdit && id === tab?.id ? id : null)); }, [tab?.id, mdEdit]); // kip ya da sekme değişince kapanır, dönüşte açılmaz
   const mdApi = useRef<MdEditorApi | null>(null);
   const [mdHist, setMdHist] = useState<MdHistory>({ canUndo: false, canRedo: false });
   const readOnly = !!doc?.udf; // UDF sekmesi: düzenleme, kaydetme ve geri alma yok
@@ -407,7 +411,16 @@ function WindowApp({ settings, setSettingsState }: {
     ? draftItems?.find((d) => d.id === draftSelection.id && (draftSelection.page === undefined || d.page === draftSelection.page))
     : undefined;
   activeDocId.current = doc?.docId ?? null;
+  // Arka plan okuması ilk sayfayla yarışmaz: belge çizilince (ya da ilk çizim hata verince) bildirilir; o ana kadar önceki belge de bırakılır.
+  const painted = useRef(new Set<number>());
+  const reading = useReading(doc && (paintedDoc === doc.docId || painted.current.has(doc.docId)) ? doc.docId : null, (tab?.pos.page ?? 1) - 1);
+  const readStatus = doc ? reading.get(doc.docId) : undefined;
   const ocr = useOcr({
+    reading: (id) => {
+      const s = reading.get(id), pages = get().tabs.find((x) => x.doc?.docId === id)?.doc?.pageCount;
+      if (noticeBox?.kind === "error") return null; // not hatanın yerini almaz; kapanınca yeniden sorulur
+      return !settings.ocrBackground || s?.state === "stopped" || (s?.state === "done" && !s.got && s.total === pages) ? "old" : s?.got ? "new" : null;
+    },
     get, dispatch, clearNotice: () => setNoticeBox(null), refresh: refreshAfterOcr, isActive: (id) => activeDocId.current === id,
     notify: (id, text, opts) => setDocNotice(text, id, opts),
     canStart: () => !(otherModalOpen || applyModal || fullscreen || organizeOpen),
@@ -432,11 +445,18 @@ function WindowApp({ settings, setSettingsState }: {
   useEffect(syncBusy, [!!ocr.job, syncBusy]); // eslint-disable-line react-hooks/exhaustive-deps
   const ocrStopRef = useRef(ocr.cancelAndWait);
   ocrStopRef.current = ocr.cancelAndWait;
-  const [ocrLangs, setOcrLangs] = useState<OcrLanguages | null>(null);
   useEffect(() => { if (tab?.md) setToolsOpen(false); }, [!!tab?.md]); // eslint-disable-line react-hooks/exhaustive-deps -- Markdown sekmesinde Tüm araçlar yok: açık menü kapanır
-  useEffect(() => { if ((toolsOpen || settings.pinnedTools.includes("ocr")) && doc) ocrLanguages().then(setOcrLangs, () => {}); }, [toolsOpen, !!doc, settings.pinnedTools.includes("ocr")]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (doc) ocr.flush(doc.docId); }, [doc?.docId, ocr.flush]); // etkin olmadığı sırada biten OCR'nin bildirimi belge etkin olunca çıkar
-  useEffect(() => { if (doc && paintedDoc === doc.docId) void ocr.askNote(doc.docId); }, [doc?.docId, paintedDoc, ocr.askNote]); // eslint-disable-line react-hooks/exhaustive-deps -- yalnız belge etkinleşince (düzenleme not'u geri getirmez); // ilk sayfa çizildikten sonra taranmış sayfa sorgusu
+  useEffect(() => { if (doc && paintedDoc === doc.docId) void ocr.askNote(doc.docId); }, [doc?.docId, paintedDoc, readStatus?.got, readStatus?.state, noticeBox?.kind === "error", settings.ocrBackground, ocr.askNote]); // eslint-disable-line react-hooks/exhaustive-deps -- ilk sayfa çizildikten sonra taranmış sayfa sorgusu; not okunan ilk sayfayı bekler
+  // Sayfa eklenince (yeni kaynak:sayfa) "taranmış sayfa yok" yanıtı eskir; sıralama, döndürme ve silme sormaz.
+  const seenPages = useRef(new Map<number, Set<string>>());
+  useEffect(() => {
+    if (!doc) return;
+    const ids = doc.keys.map((k) => k.split(":", 2).join(":")), seen = seenPages.current.get(doc.docId);
+    if (seen && ids.every((id) => seen.has(id))) return;
+    seenPages.current.set(doc.docId, new Set([...(seen ?? []), ...ids]));
+    if (seen) ocr.rescan(doc.docId);
+  }, [doc?.docId, doc?.keys]); // eslint-disable-line react-hooks/exhaustive-deps
   const mergeOpen = tab?.kind === "home" && tab.homeTool !== null; // görünür pencere varken genel kısayollar işlemez
   const organizeOpen = organizeTabs.some((o) => o.tabId === tab?.id);
   useEffect(() => { if (mergeOpen || organizeOpen) setSettingsOpen(false); }, [mergeOpen, organizeOpen]); // sayfanın altında kalan ayar paneli tıklanamaz
@@ -455,10 +475,12 @@ function WindowApp({ settings, setSettingsState }: {
       const fresh = await withEdit(docId, () => reloadDocument(docId));
       if (get().tabs.find((v) => v.id === id)?.doc?.docId !== docId) return;
       findMarks.current.delete(docId);
+      seenPages.current.set(docId, new Set()); // diskten gelen sayfalar aynı kimliklerle döner: taranmış sayfa yanıtı yeniden sorulsun
       dispatch({ type: "reloaded", tabId: id, doc: fresh });
       setOrganizeTabs((l) => l.filter((o) => o.tabId !== id));
       dropFormState(docId);
       setPaintedDoc((p) => (p === docId ? null : p)); // yeni içerik boyanmadan alan bildirimi gelmez
+      painted.current.delete(docId);
       invalidateCaches(docId);
       setNotice(null);
     } catch (e) { setNotice(errorText(e instanceof CoreError ? e.code : "internal"), ERR); }
@@ -1165,6 +1187,12 @@ function WindowApp({ settings, setSettingsState }: {
         if ((doc || mdTab) && !e.repeat && !organizeOpen && !mergeOpen && !dialogOpen && printTarget === null && result === null) void changeFullscreen(!fullscreen);
         return;
       }
+      // İpuçları kartı: üstte pencere ya da panel varsa Esc onundur. Esc'i editör (seçimi daraltma) ya da yakınlaştırma kutusu kullandıysa kart kalır.
+      if (e.key === "Escape" && tipsOpen && !e.defaultPrevented && !organizeOpen && !mergeOpen && !dialogOpen && printTarget === null && result === null && !sidePanelOpen) {
+        e.preventDefault();
+        setTipsTab(null);
+        return;
+      }
       // Esc sırası: seçim (Viewer) → araç (Seç'e dönülür) → çubuk. Odak başka bir alandaysa (menü, kutu, panel) tuş onundur.
       if (e.key === "Escape" && mkRef.current.open && doc && !organizeOpen && !mergeOpen && !dialogOpen && printTarget === null && result === null && !sidePanelOpen && !toolsOpen && !inTextField(e.target) && !document.activeElement?.closest(".ann-stack .k-pop")) {
         const a = document.activeElement;
@@ -1281,7 +1309,7 @@ function WindowApp({ settings, setSettingsState }: {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [pick, zoomActive, stepHistory, navStep, dispatch, get, organizeOpen, mergeOpen, dialogOpen, printTarget, result, doc, toggleProps, fullscreen, changeFullscreen, settingsOpen, sidePanelOpen, toolsOpen, redact.open, redact.findOpen, histBlocked, patchRedact, closeRedact, selectedDraft, editDrafts, editTextOpen, closeEditText, requestNewWindow]);
+  }, [pick, zoomActive, stepHistory, navStep, dispatch, get, organizeOpen, mergeOpen, dialogOpen, printTarget, result, doc, toggleProps, fullscreen, changeFullscreen, settingsOpen, sidePanelOpen, toolsOpen, redact.open, redact.findOpen, histBlocked, patchRedact, closeRedact, selectedDraft, editDrafts, editTextOpen, closeEditText, requestNewWindow, tipsOpen]);
 
   // Farenin yan tuşları (3 geri, 4 ileri): WebView2'nin kendi gezinmesi engellenir.
   useEffect(() => {
@@ -1633,11 +1661,28 @@ function WindowApp({ settings, setSettingsState }: {
   const thumbsOn = !!doc && thumbsWanted && !sidePanelOpen;
   const tabId = tab?.id ?? null;
   const find = tab?.search ?? { open: false, query: "", current: 0 };
-  const { hits, done: searchDone } = useSearch(docId ?? null, pageCount, find.open ? find.query : "", cacheGen);
+  const { hits, done: searchDone, busy: searchBusy, research } = useSearch(docId ?? null, pageCount, find.open ? find.query : "", cacheGen, doc?.keys);
+  const docKeys = useRef<string[]>([]);
+  docKeys.current = doc?.keys ?? [];
+  useEffect(() => reading.subscribe((id, keys) => {
+    if (id !== activeDocId.current) return;
+    if (!keys) { research(); return; }
+    const fresh = new Set(keys.map(baseKey));
+    research(docKeys.current.flatMap((k, i) => (fresh.has(baseKey(k)) ? [i] : [])));
+  }), [reading.subscribe, research]);
+  const stillReading = !!doc && !mdTab && settings.ocrBackground && (readStatus?.state === "reading" || (readStatus?.state === "done" && readStatus.total !== doc.pageCount)) && ocr.scanned(doc.docId) !== false;
+  const ring = useRingDelay(stillReading, docId ?? null);
   const [mdTotal, setMdTotal] = useState(0); // Markdown sekmesinde eşleşme sayısı (okuma: MdReader, düzenleme: MdEditor bildirir)
-  const total = mdTab ? mdTotal : hits.length, current = Math.min(find.current, Math.max(0, total - 1));
+  const total = mdTab ? mdTotal : hits.length;
+  let current = Math.min(find.current, Math.max(0, total - 1));
+  // Okunan sayfalar listeye sonuç ekler: kullanıcının durduğu sonuç sırasıyla değil kendisiyle bulunur.
+  const anchor = useRef<{ hit: SearchHit | undefined; index: number }>({ hit: undefined, index: 0 });
+  if (!mdTab && anchor.current.hit && anchor.current.index === find.current && hits[current] !== anchor.current.hit) {
+    const at = hits.indexOf(anchor.current.hit);
+    if (at >= 0) current = at;
+  }
   const mdQuery = mdTab && find.open ? find.query : "";
-  useEffect(() => { if (docId !== undefined && find.open && find.query.trim() && searchDone && total === 0) void ocr.askNote(docId); }, [docId, find.open, find.query, searchDone, total, ocr.askNote]); // sonuçsuz arama: taranmış belge olabilir
+  useEffect(() => { if (!settings.ocrBackground && docId !== undefined && find.open && find.query.trim() && searchDone && total === 0) void ocr.askNote(docId); }, [settings.ocrBackground, docId, find.open, find.query, searchDone, total, ocr.askNote]); // okuma kapalıyken sonuçsuz arama: taranmış belge olabilir
   const [markLow, setMarkLow] = useState(false); // araç çubuğu arama çubuğuyla yatayda çakışıyorsa altına iner
   const stageEl = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1658,9 +1703,17 @@ function WindowApp({ settings, setSettingsState }: {
   // Geçerli eşleşme, açık sayfada ya da sonrasındaki ilk eşleşmedir; o gelene (ya da tur bitene) kadar Viewer'a verilmez.
   const [seededKey, setSeededKey] = useState<string | null>(null);
   const seedKey = `${tabId}|${docId}|${find.open}|${find.query.trim()}`;
+  // Sonuçsuz biten aramanın görünüm konumu: kullanıcı sonra yer değiştirdiyse geç gelen ilk sonuç görünümü taşımaz.
+  const emptyAt = useRef<{ key: string; page: number; frac: number } | null>(null);
+  useEffect(() => {
+    if (emptyAt.current?.key !== seedKey) emptyAt.current = null;
+    if (!mdTab && total === 0 && searchDone && !emptyAt.current) emptyAt.current = { key: seedKey, page, frac };
+  }, [total, searchDone, seedKey]);
   useEffect(() => {
     if (total === 0 || mdTab) { setSeededKey(null); return; } // Markdown: eşleşmeler PDF sonuçlarına bağlı değil
     if (seededKey === seedKey) return;
+    const empty = emptyAt.current;
+    if (empty?.key === seedKey && (empty.page !== page || empty.frac !== frac)) return;
     const i = firstHitFrom(hits, page - 1);
     if (hits[i].page < page - 1 && !searchDone) return; // firstHitFrom bulamazsa 0 verir: tur bitmediyse beklenir
     setSeededKey(seedKey);
@@ -1668,13 +1721,19 @@ function WindowApp({ settings, setSettingsState }: {
     setFind({ current: i });
   }, [hits, searchDone, seedKey]);
   const seeded = seededKey === seedKey;
+  useEffect(() => {
+    anchor.current = { hit: seeded && !mdTab ? hits[current] : undefined, index: current };
+    if (seeded && !mdTab && total > 0 && current !== find.current) setFind({ current });
+  }, [hits, current, seeded]);
   const hitStep = (dir: -1 | 1) => {
     if (mdTab) { // okuma: sayaç ilerler; düzenleme: yazım alanı eşleşmeyi seçer
       if (mdEdit) { const r = mdApi.current?.find(mdQuery, dir); if (r) { setMdTotal(r.total); setFind({ current: Math.max(0, r.current - 1) }); } }
       else setFind({ current: stepHit(current, total, dir) });
       return;
     }
-    const i = stepHit(current, total, dir); setSeededKey(seedKey); recordJump(hits[i].page + 1); setFind({ current: i }); };
+    if (!total) return;
+    // Geç gelen sonuçta henüz geçerli eşleşme yok: iki yön de açık sayfadan sonraki ilk eşleşmeye gider.
+    const i = !seeded && emptyAt.current?.key === seedKey ? firstHitFrom(hits, page - 1) : stepHit(current, total, dir); setSeededKey(seedKey); recordJump(hits[i].page + 1); setFind({ current: i }); };
   const onPosition = useCallback((pos: ViewPos) => {
     if (tabId !== null) dispatch({ type: "pos", tabId, pos });
   }, [tabId, dispatch]);
@@ -1725,9 +1784,9 @@ function WindowApp({ settings, setSettingsState }: {
           onToggleSearch={() => { setFind({ open: !find.open }); setFindFocus((n) => n + 1); }}
           viewDisabled={(!doc && !mdTab) || organizeOpen || mergeOpen || dialogOpen}
         />
-        <div ref={stageEl} style={{ "--thumbs-w-live": `${thumbsW}px`, "--thumb-w": `${thumbWidth(thumbsW)}px` } as React.CSSProperties} className={`stage${sidePanelOpen ? " settings-open" : thumbsOn ? " thumbs-on" : ""}${settings.openLinks ? "" : " links-off"}${toolsOpen ? " menu-open" : ""}${pageInfoOn ? " pi-open" : ""}${barShown ? " mark-open" : ""}${markLow ? " mark-low" : ""}`}>
+        <div ref={stageEl} style={{ "--thumbs-w-live": `${thumbsW}px`, "--thumb-w": `${thumbWidth(thumbsW)}px` } as React.CSSProperties} className={`stage${sidePanelOpen ? " settings-open" : thumbsOn ? " thumbs-on" : ""}${settings.openLinks ? "" : " links-off"}${toolsOpen ? " menu-open" : ""}${tipsOpen && !fullscreen ? " tips-open" : ""}${pageInfoOn ? " pi-open" : ""}${barShown ? " mark-open" : ""}${markLow ? " mark-low" : ""}`}>
           {doc && tab ? (
-            <Viewer key={`v:${doc.docId}:${cacheGen}`} doc={viewerDoc ?? doc} bitmapCache={pageCache} zoom={tab.zoom} fitWidth={pageInfoOn} onFitLimit={onFitLimit} initialPos={tab.pos} onPosition={onPosition} onNotice={(m, opts) => setDocNotice(m, doc.docId, opts)} notified={notified.current} jumpTo={jumpTo} hits={hits} currentHit={find.open && total > 0 && seeded ? current : null} onLink={onLink} onHoverLink={setHover} onFirstPaint={() => setPaintedDoc(doc.docId)} onZoom={(z) => zoomTab(tab.id, z)} onLiveZoom={onLiveZoom} blocked={organizeOpen || mergeOpen || dialogOpen || printTarget !== null || result !== null || sidePanelOpen} onMarkApplied={(r) => { if (get().tabs.find((x) => x.id === tab.id)?.doc?.docId === r.info.docId) dispatch({ type: "edited", tabId: tab.id, doc: r.info }); }} mark={viewerMark} stampTool={formShown && !markShown && isStampTool(form.tool) ? form.tool : null} draftOverlay={draftOverlay} editText={keepEditText} onCloseEditText={closeEditText} markTextTools={markShown} fieldMode={formShown && form.tool === "fields"} fieldsLocked={sv.saving.has(tab.id) || ocrLocked} editLocked={ocrLocked} onFieldsSkipped={() => enqueueForm(doc.docId, "skipped", t("form.skipped"))} onCustomColor={(c) => patchMk({ custom: c })} onToolDone={() => (formRef.current.open && !mkRef.current.open ? patchForm({ tool: "fields" }) : patchMk({ tool: "select" }))} onPlaceCancel={formRef.current.open && !mkRef.current.open ? () => {} : undefined} onError={(m) => setNotice(m, ERR)} onSigOpen={setSigOpen} book={tab.book && !editToolOpen} coverAlone={coverAlone} fitSpread={tab.fitSpread} bookGap={settings.bookGap === "gap"} centerTick={centerTick} onCanCenter={setCanCenter} />
+            <Viewer key={`v:${doc.docId}:${cacheGen}`} doc={viewerDoc ?? doc} bitmapCache={pageCache} zoom={tab.zoom} fitWidth={pageInfoOn} onFitLimit={onFitLimit} initialPos={tab.pos} onPosition={onPosition} onNotice={(m, opts) => setDocNotice(m, doc.docId, opts)} notified={notified.current} jumpTo={jumpTo} hits={hits} currentHit={find.open && total > 0 && seeded ? current : null} onLink={onLink} onHoverLink={setHover} onFirstPaint={() => { painted.current.add(doc.docId); setPaintedDoc(doc.docId); }} onZoom={(z) => zoomTab(tab.id, z)} onLiveZoom={onLiveZoom} blocked={organizeOpen || mergeOpen || dialogOpen || printTarget !== null || result !== null || sidePanelOpen} onMarkApplied={(r) => { if (get().tabs.find((x) => x.id === tab.id)?.doc?.docId === r.info.docId) dispatch({ type: "edited", tabId: tab.id, doc: r.info }); }} mark={viewerMark} stampTool={formShown && !markShown && isStampTool(form.tool) ? form.tool : null} draftOverlay={draftOverlay} editText={keepEditText} onCloseEditText={closeEditText} markTextTools={markShown} fieldMode={formShown && form.tool === "fields"} fieldsLocked={sv.saving.has(tab.id) || ocrLocked} editLocked={ocrLocked} onReadText={reading.subscribe} onFieldsSkipped={() => enqueueForm(doc.docId, "skipped", t("form.skipped"))} onCustomColor={(c) => patchMk({ custom: c })} onToolDone={() => (formRef.current.open && !mkRef.current.open ? patchForm({ tool: "fields" }) : patchMk({ tool: "select" }))} onPlaceCancel={formRef.current.open && !mkRef.current.open ? () => {} : undefined} onError={(m) => setNotice(m, ERR)} onSigOpen={setSigOpen} book={tab.book && !editToolOpen} coverAlone={coverAlone} fitSpread={tab.fitSpread} bookGap={settings.bookGap === "gap"} centerTick={centerTick} onCanCenter={setCanCenter} />
           ) : tab?.kind === "password" && tab.path ? (
             <PasswordCard key={tab.id} escapeCancels={!settingsOpen} fileName={tab.fileName} wrong={tab.wrongPassword} onSubmit={(pw) => {
               if (tab.recoveryId === undefined) { void retryPassword(tab.id, tab.path!, pw); return; }
@@ -1832,7 +1891,7 @@ function WindowApp({ settings, setSettingsState }: {
             onFullscreen={() => void changeFullscreen(!fullscreen)}
             zoom={tab?.md ? tab.md.fontScale : Math.min(liveZoom ?? zoom, zoomLimit)}
             zoomLimit={tab?.md ? MD_SCALE_MAX : zoomLimit}
-            markdown={tab?.md ? { mode: tab.md.mode, onToggleMode: () => dispatch({ type: "mdMode", tabId: tab.id, mode: tab.md!.mode === "read" ? "edit" : "read" }), onSavePdf: () => { void sv.savePdf(tab.id); } } : undefined}
+            markdown={tab?.md ? { mode: tab.md.mode, onToggleMode: () => dispatch({ type: "mdMode", tabId: tab.id, mode: tab.md!.mode === "read" ? "edit" : "read" }), onSavePdf: () => { void sv.savePdf(tab.id); }, tips: tipsOpen, onToggleTips: () => setTipsTab(tipsOpen ? null : tab.id) } : undefined}
             onZoom={(z) => zoomActive(() => z)}
             page={page}
             pageCount={pageCount}
@@ -1858,7 +1917,6 @@ function WindowApp({ settings, setSettingsState }: {
             onProperties={() => { setToolsOpen(false); toggleProps(); }}
             propertiesDisabled={!doc}
             editLocked={ocrLocked}
-            ocrNoLang={!!ocrLangs && !ocrLangs.tr && !ocrLangs.en}
             book={book}
             bookBlocked={editToolOpen}
             onBook={() => { if (tab) { setToolsOpen(false); dispatch({ type: "book", tabId: tab.id, on: !tab.book }); } }}
@@ -1906,7 +1964,7 @@ function WindowApp({ settings, setSettingsState }: {
             }}
           />
           {(doc || mdTab) && (
-            <FindBar open={find.open} focusTick={findFocus} query={find.query} onQuery={(query) => setFind({ query, current: 0 })} current={current} total={total} done={mdTab || searchDone} capped={(mdTab || searchDone) && total >= SEARCH_MAX_HITS}
+            <FindBar open={find.open} focusTick={findFocus} query={find.query} onQuery={(query) => setFind({ query, current: 0 })} current={current} total={total} done={mdTab || searchDone} reading={stillReading || searchBusy ? { done: readStatus?.done ?? 0, total: readStatus?.total ?? 0, ring } : null} capped={(mdTab || searchDone) && total >= SEARCH_MAX_HITS}
               onPrev={() => hitStep(-1)} onNext={() => hitStep(1)} onClose={() => setFind({ open: false })} />
           )}
           {doc && <Thumbnails key={`t:${doc.docId}:${cacheGen}`} doc={viewerDoc ?? doc} page={page} hitPages={marked} onGoToPage={(n) => setJumpTo({ page: n, offsetFrac: 0 })} open={thumbsOn} ready={paintedDoc === doc.docId} width={thumbsW} onResize={setThumbsLive}

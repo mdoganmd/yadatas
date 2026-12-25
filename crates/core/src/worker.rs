@@ -6,8 +6,9 @@ use crate::fields::{FieldValue, FieldsResult, FormInfo, SetFieldResult};
 use crate::error::CoreError;
 use crate::marks::{ApplyMarkResult, ImageId, MarkOpView, MarksResult};
 use crate::pool::{Job, RenderPool};
-use crate::ocr::{OcrBackend, OcrLangs, OcrOutcome, OcrPage, OcrPageImage, OcrProgress};
-use crate::ocr::job::{OcrJob, OcrRaster, OcrTarget};
+use crate::ocr::{OcrBackend, OcrOutcome, OcrPage, OcrPageImage, OcrProgress, ReadConfig, ReadControl, ReadEngines, ReadStatus, ReadTarget, Reader};
+use crate::ocr::ContentKey;
+use crate::ocr::job::{OcrJob, OcrList, OcrRaster, OcrTarget};
 use crate::props::{DocProperties, FontInfo};
 use crate::redact::EraseResult;
 use crate::produce::{write_compressed_copy, BatchWrite, CompressionEstimate, Hooks, WriteReport, WriteRequest, WriteWarning};
@@ -80,9 +81,13 @@ enum Request {
     Render { index: u32, scale: f32, generation: u64, screen: bool, preview: bool, reply: Reply<RenderedPage> },
     RenderRef { page: PageRef, uid: Option<PageUid>, scale: f32, reply: Reply<RenderedPage> },
     Find { query: crate::FindQuery, max_hits: usize, reply: Reply<crate::FindResult> },
-    Search { needle: String, from: u32, to: u32, max_hits: usize, reply: Reply<Vec<SearchHit>> },
+    Search { needle: String, from: u32, to: u32, max_hits: usize, include_ocr: bool, reply: Reply<Vec<SearchHit>> },
+    ReadPages { reply: Reply<Vec<(ContentKey, bool, String)>> },
+    ScanList { index: u32, limit: u32, reply: Reply<Option<(ReadTarget, OcrList)>> },
+    ClearReadText { reply: Reply<(Vec<String>, u32, bool)> },
+    PutReadText { target: ReadTarget, image: OcrPageImage, words: OcrPage, reply: Reply<bool> },
     Links { index: u32, reply: Reply<Vec<PageLink>> },
-    PageText { index: u32, reply: Reply<Vec<TextLine>> },
+    PageText { index: u32, include_ocr: bool, reply: Reply<Vec<TextLine>> },
     EditLines { index: u32, reply: Reply<crate::EditLines> },
     EditLine { index: u32, edit: crate::LineEdit, limit: u64, reply: Reply<ApplyMarkResult> },
     Marks { index: u32, reply: Reply<MarksResult> },
@@ -127,6 +132,7 @@ enum EstimateState {
 #[derive(Default)]
 struct OcrLifecycle {
     active: Option<Arc<AtomicBool>>,
+    reader: Option<Arc<ReadControl>>,
     closed: bool,
 }
 
@@ -262,7 +268,6 @@ impl DocWorker {
                         if discard {
                             outcome = OcrOutcome {
                                 cancelled: true,
-                                missing_langs: outcome.missing_langs,
                                 ..OcrOutcome::default()
                             };
                         } else if let Some(job) = job {
@@ -325,16 +330,54 @@ impl DocWorker {
                         let _ = reply.send(ws.find(query, max_hits));
                         fold(&substituted);
                     }
-                    Request::Search { needle, from, to, max_hits, reply } => {
-                        let _ = reply.send(ws.search(&needle, from, to, max_hits));
+                    Request::Search { needle, from, to, max_hits, include_ocr, reply } => {
+                        let _ = reply.send(if include_ocr {
+                            ws.search_with_read_text(&needle, from, to, max_hits)
+                        } else {
+                            ws.search(&needle, from, to, max_hits)
+                        });
                         fold(&substituted);
                     }
                     Request::Links { index, reply } => {
                         let _ = reply.send(ws.links(index));
                         fold(&substituted);
                     }
-                    Request::PageText { index, reply } => {
-                        let _ = reply.send(ws.page_text(index));
+                    Request::PageText { index, include_ocr, reply } => {
+                        // Sıra: önce gerçek metin, sonra okunan.
+                        let _ = reply.send(ws.page_text(index).map(|mut lines| {
+                            if include_ocr {
+                                lines.extend(ws.read_lines(index));
+                            }
+                            lines
+                        }));
+                    }
+                    Request::ReadPages { reply } => {
+                        // Anahtar adları aynı ana aittir: paylaşılan bilgi bu iş parçacığında yayımlanır.
+                        let names = shared.lock().unwrap().current.keys.clone();
+                        let _ = reply.send(Ok(ws.read_pages().into_iter().zip(names).map(|((key, read), name)| (key, read, name)).collect()));
+                    }
+                    Request::ScanList { index, limit, reply } => {
+                        let _ = reply.send(ws.scan_for_read(index).and_then(|target| {
+                            target.map(|target| ws.ocr_list(&target.target, limit).map(|list| (target, list))).transpose()
+                        }));
+                        // Yazı tipi ilk kez burada yüklenmiş olabilir.
+                        fold(&substituted);
+                    }
+                    Request::ClearReadText { reply } => {
+                        // Adlar silmeyle aynı ana aittir.
+                        let names = shared.lock().unwrap().current.keys.clone();
+                        let (held, any) = ws.clear_read_text();
+                        let total = held.len() as u32;
+                        let mut keys: Vec<String> = Vec::new();
+                        for (name, held) in names.into_iter().zip(held) {
+                            if held && !keys.contains(&name) {
+                                keys.push(name);
+                            }
+                        }
+                        let _ = reply.send(Ok((keys, total, any)));
+                    }
+                    Request::PutReadText { target, image, words, reply } => {
+                        let _ = reply.send(ws.put_read_text(target, &image, &words));
                     }
                     Request::EditLines { index, reply } => {
                         let _ = reply.send(ws.edit_lines(index));
@@ -625,7 +668,7 @@ impl DocWorker {
 
     /// Tanıma çağıranın iş parçacığında, belgeye erişim işçi kuyruğunda yürür.
     pub fn run_ocr(
-        &self, backend: &dyn OcrBackend, langs: OcrLangs, cancel: Arc<AtomicBool>,
+        &self, backend: &dyn OcrBackend, cancel: Arc<AtomicBool>,
         mut progress: impl FnMut(OcrProgress),
     ) -> Result<OcrOutcome, CoreError> {
         {
@@ -640,7 +683,7 @@ impl DocWorker {
         }
         let mut active = ActiveOcr { worker: self, finished: false };
         let cancelled = || cancel.load(Ordering::Relaxed);
-        let mut outcome = OcrOutcome::with_languages(langs);
+        let mut outcome = OcrOutcome::default();
         // Sınıflandırma sürerken toplam bilinmez: `total == 0` "hazırlanıyor" demektir.
         progress(OcrProgress { done: 0, total: 0 });
         let count = self.call(|reply| Request::BeginOcr { limit: self.backup_limit.load(Ordering::SeqCst), reply })?;
@@ -663,6 +706,7 @@ impl DocWorker {
         }
         let limit = backend.max_dimension();
         let mut written_sources = std::collections::BTreeSet::new();
+        let count = targets.len();
         for (offset, target) in targets.into_iter().enumerate() {
             if cancelled() {
                 break;
@@ -672,7 +716,7 @@ impl DocWorker {
                 if cancelled() {
                     return Err(CoreError::Cancelled);
                 }
-                let words = backend.recognize(&raster.pixels, raster.image.width, raster.image.height);
+                let words = backend.recognize(&raster.pixels, raster.image.width, raster.image.height, &cancel);
                 if cancelled() {
                     return Err(CoreError::Cancelled);
                 }
@@ -681,6 +725,14 @@ impl DocWorker {
             });
             match result {
                 Err(CoreError::Cancelled) if cancelled() => break,
+                // Motor tükendi: kalan sayfalar istenmez. Hiç sayfa tanınmadıysa belge değişmeden hata döner.
+                Err(CoreError::OcrUnavailable) => {
+                    if written_sources.is_empty() {
+                        return Err(CoreError::OcrUnavailable);
+                    }
+                    outcome.failed += (count - offset) as u32;
+                    break;
+                }
                 Err(_) => outcome.failed += 1,
                 Ok(()) => {
                     written_sources.insert(source);
@@ -706,16 +758,40 @@ impl DocWorker {
     }
 
     pub fn close_ocr(&self) {
-        let mut lifecycle = self.ocr_lifecycle.lock().unwrap();
+        let mut lifecycle = self.ocr_lifecycle.lock().unwrap_or_else(|e| e.into_inner());
         lifecycle.closed = true;
         if let Some(cancel) = &lifecycle.active {
             cancel.store(true, Ordering::Relaxed);
         }
+        if let Some(reader) = &lifecycle.reader {
+            reader.close();
+        }
+    }
+
+    /// Belgenin arka plan okuyucusunu başlatır. Okuyucu işçiyi yalnız `Weak` tutar; `close_ocr` onu durdurur.
+    pub fn start_reader(self: &Arc<Self>, config: ReadConfig, paused: bool, engines: ReadEngines, sink: impl Fn(ReadStatus) + Send + 'static) -> Reader {
+        let control = Arc::new(ReadControl::new(config, paused));
+        let mut thread = std::sync::Weak::new();
+        let mut lifecycle = self.ocr_lifecycle.lock().unwrap();
+        if lifecycle.closed {
+            control.close();
+        } else {
+            if let Some(old) = lifecycle.reader.replace(control.clone()) {
+                old.close();
+            }
+            thread = crate::ocr::spawn_reader(Arc::downgrade(self), control.clone(), config, engines, Box::new(sink));
+        }
+        Reader(control, thread)
     }
 
     /// [from, to) ekran aralığı sayfa sayısına kırpılır; toplam eşleşme max_hits'te durur. Nesil iptali uygulanmaz.
     pub fn search(&self, needle: &str, from: u32, to: u32, max_hits: usize) -> Result<Vec<SearchHit>, CoreError> {
-        self.call(|reply| Request::Search { needle: needle.to_owned(), from, to, max_hits, reply })
+        self.search_with(needle, from, to, max_hits, false)
+    }
+
+    /// `include_ocr`: arka planda okunan metin de aranır. Yalnız arayüzün araması açar.
+    pub fn search_with(&self, needle: &str, from: u32, to: u32, max_hits: usize, include_ocr: bool) -> Result<Vec<SearchHit>, CoreError> {
+        self.call(|reply| Request::Search { needle: needle.to_owned(), from, to, max_hits, include_ocr, reply })
     }
 
     /// Türkçe katlamalı metin ya da kalıp; `max_hits` aşılırsa kesilir (varsayılan `FIND_MAX_HITS`).
@@ -728,7 +804,31 @@ impl DocWorker {
     }
 
     pub fn page_text(&self, index: u32) -> Result<Vec<TextLine>, CoreError> {
-        self.call(|reply| Request::PageText { index, reply })
+        self.page_text_with(index, false)
+    }
+
+    /// `include_ocr`: arka planda okunan metin de eklenir. Yalnız görüntüleyici açar.
+    pub fn page_text_with(&self, index: u32, include_ocr: bool) -> Result<Vec<TextLine>, CoreError> {
+        self.call(|reply| Request::PageText { index, include_ocr, reply })
+    }
+
+    pub(crate) fn read_pages(&self) -> Result<Vec<(ContentKey, bool, String)>, CoreError> {
+        self.call(|reply| Request::ReadPages { reply })
+    }
+
+    /// Sayfa taranmışsa okunacak hedef ve `limit` boyunda çizim listesi.
+    pub(crate) fn scan_list(&self, index: u32, limit: u32) -> Result<Option<(ReadTarget, OcrList)>, CoreError> {
+        self.call(|reply| Request::ScanList { index, limit, reply })
+    }
+
+    /// Depoyu boşaltır: listede metni olan sayfaların anahtarları, sayfa sayısı ve depoda metin olup olmadığı.
+    pub(crate) fn clear_read_text(&self) -> Result<(Vec<String>, u32, bool), CoreError> {
+        self.call(|reply| Request::ClearReadText { reply })
+    }
+
+    /// Okunan sayfayı depoya koyar; sayfanın içeriği bu arada değiştiyse atılır.
+    pub(crate) fn put_read_text(&self, target: ReadTarget, image: OcrPageImage, words: OcrPage) -> Result<bool, CoreError> {
+        self.call(|reply| Request::PutReadText { target, image, words, reply })
     }
 
     pub fn edit_lines(&self, index: u32) -> Result<crate::EditLines, CoreError> {
@@ -1031,6 +1131,7 @@ impl std::fmt::Debug for DocWorker {
 
 impl Drop for DocWorker {
     fn drop(&mut self) {
+        self.close_ocr();
         self.tx = None;
         if let Some(t) = self.thread.take() {
             let _ = t.join();

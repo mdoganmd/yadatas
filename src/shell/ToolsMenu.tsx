@@ -3,10 +3,10 @@ import { t } from "../i18n";
 import { Icon } from "../icons/Icon";
 import { BOOK_OFF, TOOLS, UDF_OFF, type ToolId } from "./tools";
 
-interface Props { open: boolean; onClose(): void; pinned: string[]; onPin(id: ToolId): void; onTool(id: ToolId): void; onProperties(): void; propertiesDisabled: boolean; editLocked?: boolean; ocrNoLang?: boolean; book?: boolean; readOnly?: boolean }
+interface Props { open: boolean; onClose(): void; pinned: string[]; onPin(id: ToolId): void; onTool(id: ToolId): void; onProperties(): void; propertiesDisabled: boolean; editLocked?: boolean; book?: boolean; readOnly?: boolean }
 
 /** Araçlar menüsü (layout-3.html .fly). Sabitleme düğmesi ayrı bir menü öğesidir: satır düğmesinin içine düğme konmaz. */
-export function ToolsMenu({ open, onClose, pinned, onPin, onTool, onProperties, propertiesDisabled, editLocked, ocrNoLang, book, readOnly }: Props) {
+export function ToolsMenu({ open, onClose, pinned, onPin, onTool, onProperties, propertiesDisabled, editLocked, book, readOnly }: Props) {
   const menu = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose; // çağıranın her çiziminde yeni işlev gelir: dinleyiciler ve odak yeniden kurulmasın
@@ -32,7 +32,7 @@ export function ToolsMenu({ open, onClose, pinned, onPin, onTool, onProperties, 
       <div className="fly-head" aria-hidden="true">{t("tools.title")}</div>
       {TOOLS.filter((x) => !(readOnly && UDF_OFF.includes(x.id))).map((x) => {
         const on = pinned.includes(x.id);
-        const off = !!editLocked || (x.id === "ocr" && !!ocrNoLang) || (!!book && BOOK_OFF.includes(x.id)); // OCR sürerken araçlar soluk ve açılmaz; dil yoksa ya da kitap modunda soluk ama tıklayınca açılır/açıklama çıkar
+        const off = !!editLocked || (!!book && BOOK_OFF.includes(x.id)); // OCR sürerken araçlar soluk ve açılmaz; kitap modunda soluk ama tıklayınca açılır/açıklama çıkar
         return (
           <div key={x.id} className={`frow${on ? " pinned" : ""}`} role="none">
             <button type="button" role="menuitem" className="fmain" data-tool={x.id} aria-disabled={off || undefined} data-tip={!!book && BOOK_OFF.includes(x.id) ? t("book.editOff") : undefined} onClick={() => { if (!editLocked) onTool(x.id); }}>

@@ -4,6 +4,7 @@ import { Icon } from "../icons/Icon";
 import { formatZoom, parseZoomInput, stepZoom } from "../viewer/zoom";
 import { BOOK_OFF, isToolId, TOOLS, UDF_OFF, type ToolId } from "./tools";
 const ToolsMenu = lazy(() => import("./ToolsMenu").then((m) => ({ default: m.ToolsMenu })));
+const MdTips = lazy(() => import("./MdTips").then((m) => ({ default: m.MdTips })));
 
 interface RailProps {
   fullscreen: boolean;
@@ -33,14 +34,13 @@ interface RailProps {
   onProperties(): void;
   propertiesDisabled: boolean;
   editLocked?: boolean; // OCR sürüyor: düzenleme araçları soluk ve açılmaz
-  ocrNoLang?: boolean;
   book?: boolean; // kitap modu açık: düzenleme araçları soluk, tıklayınca App kipten çıkarıp açar
   bookBlocked?: boolean; // düzenleme aracı açık: kitap modu açılmaz
   onBook?(): void;
   readOnly?: boolean; // UDF sekmesi: İşaretle, Form doldur ve belgeyi değiştiren araçlar yok
   udfSigned?: boolean; // readOnly iken: e-imza var mı (yoksa sertifika düğmesi soluk)
   onSignatures?(): void;
-  markdown?: { mode: "read" | "edit"; onToggleMode(): void; onSavePdf?(): void }; // Markdown sekmesi: PDF'e özgü düğmeler ve Tüm araçlar yok
+  markdown?: { mode: "read" | "edit"; onToggleMode(): void; onSavePdf?(): void; tips?: boolean; onToggleTips?(): void }; // Markdown sekmesi: PDF'e özgü düğmeler ve Tüm araçlar yok
   pageLabel?: string; // kitapta "2–3"; yoksa sayfa numarası
 }
 
@@ -63,7 +63,10 @@ function ZoomBox({ zoom, zoomLimit = Infinity, onZoom, disabled }: Pick<RailProp
       onChange={(e) => setText(e.target.value)}
       onFocus={(e) => e.target.select()}
       onBlur={commit}
-      onKeyDown={(e) => e.key === "Enter" && commit()}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") commit();
+        else if (e.key === "Escape" && text !== formatZoom(zoom)) { e.preventDefault(); setText(formatZoom(zoom)); }
+      }}
     />
   );
 }
@@ -147,6 +150,11 @@ export function Rail(p: RailProps) {
             <Icon name="doc" />
           </button>
         )}
+        {p.markdown?.mode === "edit" && ( // düğme odağı ve seçimi editörden almaz
+          <button type="button" className="ib md-tips-btn" aria-label={t("md.tips")} data-tip={t("md.tips")} aria-expanded={!!p.markdown.tips} onMouseDown={(e) => e.preventDefault()} onClick={p.markdown.onToggleTips}>
+            <Icon name="help" />
+          </button>
+        )}
         {!p.markdown && (<>
         <button type="button" className="ib" aria-label={t("rail.center")} data-tip={t("rail.center")} disabled={p.disabled || !p.canCenter} onClick={p.onCenter}>
           <Icon name="center" />
@@ -181,7 +189,7 @@ export function Rail(p: RailProps) {
           {TOOLS.filter((x) => p.pinned.includes(x.id) && !(p.readOnly && UDF_OFF.includes(x.id))).map((x) => {
             const bookOff = !!p.book && BOOK_OFF.includes(x.id);
             return (
-            <button key={x.id} type="button" className={bookOff ? "ib bookdim" : x.id === "ocr" && p.ocrNoLang ? "ib dim" : "ib"} aria-label={t(x.label)} data-tip={bookOff ? t("book.editOff") : t(x.label)} aria-pressed={x.id === "redact" ? p.redactOpen : x.id === "editText" ? p.editTextOpen : undefined} aria-disabled={bookOff || undefined} disabled={p.disabled || p.editLocked} onClick={(e) => p.onTool(x.id, e.currentTarget)}>
+            <button key={x.id} type="button" className={bookOff ? "ib bookdim" : "ib"} aria-label={t(x.label)} data-tip={bookOff ? t("book.editOff") : t(x.label)} aria-pressed={x.id === "redact" ? p.redactOpen : x.id === "editText" ? p.editTextOpen : undefined} aria-disabled={bookOff || undefined} disabled={p.disabled || p.editLocked} onClick={(e) => p.onTool(x.id, e.currentTarget)}>
               <Icon name={x.icon} />
             </button>
             );
@@ -191,7 +199,8 @@ export function Rail(p: RailProps) {
           <Icon name="tools" />
         </button>}
       </div>
-      {p.toolsOpen && !p.markdown && <Suspense fallback={null}><ToolsMenu open={p.toolsOpen} onClose={() => { p.onCloseTools(); toolsBtn.current?.focus(); }} pinned={p.pinned.filter(isToolId)} onPin={p.onPin} onTool={p.onTool} onProperties={p.onProperties} propertiesDisabled={p.propertiesDisabled} editLocked={p.editLocked} ocrNoLang={p.ocrNoLang} book={p.book} readOnly={p.readOnly} /></Suspense>}
+      {p.toolsOpen && !p.markdown && <Suspense fallback={null}><ToolsMenu open={p.toolsOpen} onClose={() => { p.onCloseTools(); toolsBtn.current?.focus(); }} pinned={p.pinned.filter(isToolId)} onPin={p.onPin} onTool={p.onTool} onProperties={p.onProperties} propertiesDisabled={p.propertiesDisabled} editLocked={p.editLocked} book={p.book} readOnly={p.readOnly} /></Suspense>}
+      {p.markdown?.mode === "edit" && p.markdown.tips && <Suspense fallback={null}><MdTips /></Suspense>}
       </div>
       {!p.markdown && <div className="pagebox glass">
         <PageCounter page={p.page} pageCount={p.pageCount} onGoToPage={p.onGoToPage} disabled={p.disabled} pageLabel={p.pageLabel} />

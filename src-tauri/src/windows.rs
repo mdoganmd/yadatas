@@ -1,4 +1,5 @@
 use crate::dto::ErrorDto;
+use crate::ocr_cmds::Readers;
 use crate::pending::PendingPaths;
 use crate::store::{Store, Theme};
 use crate::window_state::{self, WindowRect, WindowState};
@@ -8,6 +9,8 @@ use std::time::Duration;
 use tauri::async_runtime::{spawn, spawn_blocking, JoinHandle};
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow, Window};
 
+/// Çıkışta okuyucuların en uzun beklenişi.
+pub(crate) const READERS_LIMIT: Duration = Duration::from_secs(3);
 const MIN_WIDTH: u32 = 960;
 const MIN_HEIGHT: u32 = 700;
 /// `update-close` gönderilen pencere bu sürede ne kapanmaya başlar ne ret gönderirse bekleme düşer.
@@ -687,6 +690,8 @@ pub(crate) fn exit_or_install(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let Some(install) = handle.state::<Windows>().lock().take_exit() else { return };
+        // Süreç bitmeden ya da kurucu başlamadan Tesseract içinde iş parçacığı kalmasın.
+        handle.state::<Readers>().close_all(READERS_LIMIT);
         // Gerçek kurulum başlarsa eklenti süreci kendisi kapatır ve buraya dönülmez.
         if !install || crate::update::install(&handle).is_ok() {
             handle.exit(0);

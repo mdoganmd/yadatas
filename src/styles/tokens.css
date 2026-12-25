@@ -81,7 +81,7 @@
 :root{--md-ul-off:3px; --md-toc-item-h:28px; --md-toc-fs:13px; --md-toc-lh:18px; --md-toc-lbl-fs:11px; --md-toc-lbl-lh:16px; --md-toc-ind-1:22px; --md-toc-ind-2:34px; --md-toc-ind-3:46px; --md-card-pad-t:28px; --md-card-pad-b:32px; --md-p-gap:8px; --md-h1-mb:10px; --md-h1-pb:8px; --md-h2-mt:14px; --md-h2-mb:6px; --md-h3-mt:12px; --md-h3-mb:4px; --md-code-pad-x:5px; --md-code-pad-y:1px; --md-pre-pad-y:9px; --md-pre-pad-x:14px; --md-cell-pad-y:6px; --md-cell-pad-x:12px; --md-bar:3px; --md-hr-gap:14px; --md-r-xs:5px; --md-check:15px; --md-li-gap:2px; --md-list-ind:22px; --md-note-pad-x:8px; --md-note-fs:12px; --md-note-lh:18px; --md-table-gap:10px; --md-copy:28px
 }
 :root{--md-text-w:760px; --md-pad-x:44px; --md-toc-w:176px; --md-toc-gap:20px; --md-top:24px; --md-accent:#0B6E64; --md-accent-ink:#0A6259; --md-code-bg:rgba(13,27,42,.045); --md-code-border:rgba(13,27,42,.10); --md-quote-bg:rgba(11,110,100,.05); --md-table-head:rgba(13,27,42,.035); --md-mono:"Cascadia Code","Cascadia Mono",Consolas,"Courier New",monospace}
-:root{--rail-w:52px;--rail-x:14px;--card-w:310px;--thumbs-w:116px;--thumbs-edge-hit:12px;--thumbs-edge-line:2px;--fly-w:236px;--fly-gap:12px;--page-gap:var(--sp-4)}
+:root{--rail-w:52px;--rail-x:14px;--card-w:310px;--thumbs-w:116px;--thumbs-edge-hit:12px;--thumbs-edge-line:2px;--fly-w:236px;--tips-w:340px;--fly-gap:12px;--page-gap:var(--sp-4)}
 
 :root{
   --inset-l:calc(var(--rail-x) + var(--rail-w-live,var(--rail-w)) + var(--page-gap)); --inset-r:0px;
@@ -136,7 +136,7 @@
   --sheet-accent:#0B6E64; --sheet-accent-text:#ffffff; --sheet-danger:#cf2236; --sheet-field:#f1f3f7; --sheet-field-focus:#ffffff;
   --sheet-edge:#d5dae3; --sheet-chip:#eef0f5; --sheet-ink:#10131a;
 }
-:root{--find-w:370px; --find-pad-y:5px; --find-pad:var(--find-pad-y) 6px var(--find-pad-y) 14px; --find-ib:30px; --hit-r:3px; --find-gap:6px; --find-field-h:34px; --find-ic:18px; --find-hit-ring:1px; --find-shift:-10px; --find-scale:.97; --find-fade:.15s; --dur-zoom:.15s}
+:root{--find-w:370px; --find-pad-y:5px; --find-pad:var(--find-pad-y) 6px var(--find-pad-y) 14px; --find-ib:30px; --hit-r:3px; --find-gap:6px; --find-field-h:34px; --find-ic:18px; --find-ring:12px; --find-hit-ring:1px; --find-shift:-10px; --find-scale:.97; --find-fade:.15s; --dur-zoom:.15s}
 :root{
   --save-card-line-title:24px; --save-card-line:19px; --save-card-line-small:17px; --save-card-line-banner:20px;
   --save-card-pad-x:14px; --save-card-btn-w:108px; --save-card-choice-d:18px; --save-card-check-r:5px;

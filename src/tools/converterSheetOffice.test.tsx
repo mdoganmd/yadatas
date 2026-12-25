@@ -9,7 +9,6 @@ const ipc = vi.hoisted(() => ({
   office: vi.fn<(job: { inputs: string[]; outDir: string | null }, jobId: string) => Promise<BatchOfficeResult>>(),
   listen: vi.fn<(cb: (event: BatchOfficeProgress) => void, jobId: string) => Promise<() => void>>(),
   apps: vi.fn<() => Promise<OfficeApps>>(),
-  langs: vi.fn(async () => ({ tr: true, en: true })),
   cancel: vi.fn(async (_jobId: string) => {}),
   sizes: vi.fn<(paths: string[]) => Promise<(number | null)[]>>(),
   pick: vi.fn(),
@@ -17,7 +16,7 @@ const ipc = vi.hoisted(() => ({
 vi.mock("../api/core", async (orig) => ({
   ...await orig<typeof import("../api/core")>(),
   batchOfficePdf: ipc.office, onBatchOfficeProgress: ipc.listen, officeApps: ipc.apps,
-  cancelConvert: ipc.cancel, fileSizes: ipc.sizes, ocrLanguages: ipc.langs, openOutputFolder: vi.fn(async () => {}),
+  cancelConvert: ipc.cancel, fileSizes: ipc.sizes, openOutputFolder: vi.fn(async () => {}),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: ipc.pick }));
 
@@ -145,7 +144,6 @@ it("office missing: dimmed but selectable entry with tip, body text, add and run
   expect(document.querySelector(".cv-tip")).toHaveTextContent("Microsoft Office gerekir");
   fireEvent.mouseLeave(input.closest("label")!);
   expect(document.querySelector(".cv-tip")).toBeNull();
-  expect(document.querySelector(".cv-type-warn")).toBeNull();
   fireEvent.click(input);
   expect(radio("Office → PDF")).toBeChecked();
   expect(screen.getByText("Office belgelerini PDF'e çevirmek için bu bilgisayarda Microsoft Office kurulu olmalı.")).toBeVisible();
@@ -163,14 +161,6 @@ it("partial office ok: entry stays enabled", async () => {
   expect(radio("Office → PDF")).not.toHaveAccessibleDescription("Microsoft Office gerekir");
   fireEvent.click(radio("Office → PDF"));
   expect(button("Dosya ekle")).toBeEnabled();
-});
-
-it("ocr noLang unchanged: OCR stays disabled with its inline warning, office is not dimmed by it", async () => {
-  ipc.langs.mockResolvedValueOnce({ tr: false, en: false });
-  show();
-  await screen.findByText("Kurulu OCR dili yok; Windows Ayarlar'dan dil ekleyin.");
-  expect(radio("PDF → aranabilir PDF (OCR)")).toBeDisabled();
-  expect(radio("Office → PDF")).toBeEnabled();
 });
 
 it("options column texts: four info lines and the output note, no switch", async () => {

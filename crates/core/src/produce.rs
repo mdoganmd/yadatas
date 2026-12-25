@@ -1977,12 +1977,14 @@ fn reopen_source0(ws: &mut Workspace, replaced: bool, pages: &[PageRef], policy:
         let Ok(mut fresh) = open_source(path, password) else { continue };
         fresh.lineage = true;
         if replaced {
+            ws.carry_read_text(pages, fresh.uid);
             ws.replace_written_pages(pages, pi as u32, fresh.doc.page_count());
             ws.signed = has_signed_signature(&fresh);
             ws.history.clear();
             ws.sources[pi] = fresh;
         } else {
             ws.sources[pi].doc = fresh.doc;
+            ws.sources[pi].uid = fresh.uid;
         }
         return Ok(());
     }

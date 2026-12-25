@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { setLang } from "../i18n";
-import { missingLangLines, ocrFinishText, trPossessive } from "./ocrText";
+import { ocrFinishText, trPossessive } from "./ocrText";
 
 // Bağımsız tablo: birler ve onlar ayrı ayrı elle yazıldı (okunuşun son sözcüğüne göre).
 const ONES = ["'ı", "'i", "'si", "'ü", "'ü", "'i", "'sı", "'si", "'i", "'u"]; // sıfır bir iki üç dört beş altı yedi sekiz dokuz
@@ -31,9 +31,5 @@ describe("ocrFinishText", () => {
     setLang("en");
     expect(ocrFinishText({ recognized: 12, total: 12, failed: 0 })).toBe("12 of 12 pages recognized.");
     expect(ocrFinishText({ recognized: 10, total: 12, failed: 2 })).toBe("10 of 12 pages recognized · 2 could not be recognized");
-  });
-  it("missing language lines", () => {
-    expect(missingLangLines(["en"])).toEqual(["İngilizce OCR paketi Windows'ta kurulu değil; Ayarlar → Saat ve dil → Dil bölümünden ekleyebilirsiniz."]);
-    expect(missingLangLines(["tr"])[0]).toMatch(/^Türkçe OCR paketi/);
   });
 });

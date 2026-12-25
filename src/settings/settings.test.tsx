@@ -7,11 +7,14 @@ import { setLang } from "../i18n";
 const dialogOpen = vi.fn();
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: (...a: unknown[]) => dialogOpen(...a) }));
 const updateCheckNow = vi.fn();
+const openSourceCode = vi.fn(), openLicense = vi.fn();
 const listSignatures = vi.fn(), deleteSignature = vi.fn(), renameSignature = vi.fn();
 vi.mock("../api/core", async (orig) => ({
   ...(await orig<typeof import("../api/core")>()),
   listSignatures: () => listSignatures(),
   updateCheckNow: () => updateCheckNow(),
+  openSourceCode: () => openSourceCode(),
+  openLicense: () => openLicense(),
   deleteSignature: (...a: unknown[]) => deleteSignature(...a),
   renameSignature: (...a: unknown[]) => renameSignature(...a),
 }));
@@ -36,6 +39,46 @@ describe("SettingsPanel", () => {
       await userEvent.click(screen.getByRole("button", { name: "Şimdi denetle" }));
       expect(screen.getByText(text)).toBeInTheDocument();
     }
+  });
+  it.each([
+    ["tr", "Taranmış belgeleri arka planda oku", "Metin seçilebilir ve aranabilir olur; dosya değişmez.", "OCR dili", "Türkçe", "İngilizce"],
+    ["en", "Read scanned documents in the background", "Text becomes selectable and searchable; the file is not changed.", "OCR language", "Turkish", "English"],
+  ] as const)("document group has the OCR switch and language choice and sends their patches (%s)", async (lang, label, hint, choice, turkish, english) => {
+    setLang(lang);
+    const p = panel();
+    const sw = screen.getByRole("switch", { name: label });
+    expect(sw).toHaveAttribute("aria-checked", "true");
+    expect(sw).toHaveAccessibleDescription(hint);
+    await userEvent.click(sw);
+    expect(p.onChange).toHaveBeenLastCalledWith({ ocrBackground: false });
+    const group = within(screen.getByRole("radiogroup", { name: choice }));
+    expect(group.getByRole("radio", { name: turkish })).toHaveAttribute("aria-checked", "true");
+    await userEvent.click(group.getByRole("radio", { name: english }));
+    expect(p.onChange).toHaveBeenLastCalledWith({ ocrLang: "en" });
+  });
+  it("Check now shows the own version first, keeps it while busy and replaces it with the announced result", async () => {
+    let done!: (r: unknown) => void, fail!: (e: unknown) => void;
+    updateCheckNow.mockReset()
+      .mockReturnValueOnce(new Promise((r) => { done = r; }))
+      .mockReturnValueOnce(new Promise((_, r) => { fail = r; }));
+    panel({ version: "1.0.7" });
+    const button = screen.getByRole("button", { name: "Şimdi denetle" });
+    const row = button.parentElement!;
+    const status = within(row).getByRole("status");
+    expect(row.lastElementChild).toBe(button);
+    expect(row).toHaveTextContent("Sizdeki sürüm: 1.0.7");
+    expect(status).toBeEmptyDOMElement(); // açılışta bildirilecek bir şey yok
+    await userEvent.click(button);
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(row).toHaveTextContent("Sizdeki sürüm: 1.0.7");
+    await userEvent.click(button);
+    expect(updateCheckNow).toHaveBeenCalledTimes(1);
+    await act(async () => done({ result: "current" }));
+    expect(status).toHaveTextContent("Güncel sürümdesiniz.");
+    expect(row).not.toHaveTextContent("Sizdeki sürüm");
+    await userEvent.click(button);
+    await act(async () => fail(new Error("x")));
+    expect(status).toHaveTextContent("Bağlanılamadı.");
   });
   it("shows automatic recovery even when external links are hidden", async () => {
     const p = panel();
@@ -137,6 +180,26 @@ describe("SettingsPanel", () => {
     expect(about.getByText(version)).toBeInTheDocument();
     expect(about.getByText(privacy)).toBeInTheDocument();
     expect(about.getByAltText("")).toHaveAttribute("src", brandMark);
+  });
+  it.each([
+    ["tr", "© 2026 mdoganmd. Özgür yazılımdır: AGPL-3.0 koşullarıyla kopyalayabilir, değiştirebilir ve dağıtabilirsiniz. Garanti verilmez.", "Kaynak kodu", "Lisans metni"],
+    ["en", "© 2026 mdoganmd. Free software: you may copy, change and share it under the AGPL-3.0. No warranty.", "Source code", "License text"],
+  ] as const)("About shows the licence notice and opens source and licence, reporting failures (%s)", async (lang, notice, source, licence) => {
+    setLang(lang);
+    openSourceCode.mockReset().mockResolvedValue(undefined);
+    openLicense.mockReset().mockResolvedValue(undefined);
+    const onError = vi.fn();
+    panel({ onError });
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: source }));
+    expect(openSourceCode).toHaveBeenCalledTimes(1);
+    expect(openLicense).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: licence }));
+    expect(openLicense).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+    openLicense.mockRejectedValueOnce(new Error("x"));
+    await userEvent.click(screen.getByRole("button", { name: licence }));
+    expect(onError).toHaveBeenCalledTimes(1);
   });
   it("links setting appears when enabled", () => {
     panel({ showLinks: true });

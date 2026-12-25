@@ -17,7 +17,7 @@ Kurulum dosyası (`Yadatas_..._x64-setup.exe`) imzasızdır; Windows SmartScreen
 - **Okuma:** hızlı PDF görüntüleme, sekmeler, küçük resim paneli, arama, kitap modu (karşılıklı iki sayfa), tam ekran, yazdırma, koyu ve açık tema.
 - **Düzenleme:** işaretleme (vurgu, kalem, not, metin kutusu, görsel, imza), form doldurma, metin düzenleme, kalıcı silme (karartma).
 - **Sayfa ve dosya işleri:** sayfa düzenleme, birleştirme, bölme, sıkıştırma, parola ve izinler, filigran, sayfa numarası, üst/alt bilgi.
-- **OCR:** taranmış sayfaları aranabilir yapar (Windows'un kendi tanıyıcısıyla).
+- **OCR:** taranmış sayfaları kalıcı olarak aranabilir yapar (programın içindeki Tesseract ile; Türkçe ve İngilizce). Taranmış belge açılınca sayfalar arka planda da okunur: metni seçip arayabilirsiniz, dosya değişmez. Bunu Windows'un kendi tanıyıcısı yapar; Windows'ta seçili dilin paketi yoksa Tesseract.
 - **Tarama:** telefon fotoğraflarından, köşeleri bulunmuş ve düzeltilmiş sayfalarla tek PDF.
 - **Dönüştürme:** Office → PDF (Word, Excel, PowerPoint; bilgisayarda Microsoft Office kuruluysa), UDF → PDF, görsel → PDF, PDF → görsel (PNG, JPEG, TIFF), PDF → Word, PDF → metin, PDF ↔ Markdown.
 - **UYAP UDF:** UDF belgelerini salt okunur olarak görüntüler ve e-imza bilgisini gösterir.
@@ -39,11 +39,10 @@ Kurulum dosyası (`Yadatas_..._x64-setup.exe`) imzasızdır; Windows SmartScreen
 
 Belgeleriniz ve dosya adlarınız hiçbir yere gönderilmez. İzin verirseniz Yadataş yalnız yeni sürüm olup olmadığına bakar (günde en çok bir kez; bağlanamazsa sonraki açılışta yeniden dener) ve siz isterseniz indirir. Bunun için GitHub'a ve GitHub'ın dosya sunucularına bağlanır; bu sunucular internet adresinizi (IP) görür. Windows da sertifika denetimi için kendiliğinden başka sunuculara bağlanabilir. Arayüzü çizen Windows bileşeni (Microsoft WebView2) de bu izinden bağımsız olarak Microsoft'a kendiliğinden bağlanabilir; bunu Yadataş başlatmaz. İzin vermezseniz Yadataş, siz "Şimdi denetle" ya da "Güncelle" düğmesine basmadıkça hiçbir yere bağlanmaz. İzni Ayarlar'dan değiştirebilirsiniz.
 
-Markdown'daki web resimleri yüklenmez. Bir PDF'teki web bağlantısına tıklarsanız adres varsayılan tarayıcınızda açılır; bunu Ayarlar'dan kapatabilirsiniz. OCR ve Office → PDF de bilgisayarınızdaki Windows ve Office bileşenleriyle çalışır.
+Markdown'daki web resimleri yüklenmez. Bir PDF'teki web bağlantısına tıklarsanız adres varsayılan tarayıcınızda açılır; bunu Ayarlar'dan kapatabilirsiniz. OCR bilgisayarınızda çalışır; hiçbir şey gönderilmez. Office → PDF de bilgisayarınızdaki Office ile çalışır.
 
 ## Gereksinimler
 
-- OCR için Windows'ta Türkçe ya da İngilizce OCR dil paketi kurulu olmalıdır (Ayarlar → Saat ve dil → Dil).
 - Office → PDF için Microsoft Office kurulu olmalıdır.
 
 ## Kaynaktan derleme

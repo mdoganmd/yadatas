@@ -1208,6 +1208,8 @@ impl Workspace {
             let index = self.sources.len() as u32;
             self.sources.push(copy);
             copy_of.insert(s, index);
+            let touched: Vec<u32> = out.pages.iter().map(|page| page.page).collect();
+            self.carry_to_copy(s, index, &touched);
             names.insert(s, out.fields);
             for page in out.pages {
                 page_rects.insert((s, page.page), records.len());

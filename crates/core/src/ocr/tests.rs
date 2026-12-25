@@ -19,20 +19,8 @@ fn fake_engine_returns_configured_words() {
         page: page.clone(),
         max_dimension: 64,
     });
-    assert_eq!(backend.recognize(&[255; 16], 2, 2).unwrap(), page);
+    assert_eq!(backend.recognize(&[255; 16], 2, 2, &Default::default()).unwrap(), page);
     assert_eq!(backend.max_dimension(), 64);
-}
-
-#[test]
-fn prefers_turkish_then_english() {
-    for (tr, en, expected) in [
-        (true, true, Some(OcrLang::Tr)),
-        (true, false, Some(OcrLang::Tr)),
-        (false, true, Some(OcrLang::En)),
-        (false, false, None),
-    ] {
-        assert_eq!(OcrLangs { tr, en }.preferred(), expected);
-    }
 }
 
 #[test]
@@ -128,8 +116,13 @@ pub(super) mod real {
             .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
             .collect();
         backend
-            .recognize(&bgra, pixmap.width(), pixmap.height())
+            .recognize(&bgra, pixmap.width(), pixmap.height(), &Default::default())
             .expect("Windows OCR failed")
+    }
+
+    /// Kurulu olan: önce Türkçe.
+    fn preferred(OcrLangs { tr, en }: OcrLangs) -> Option<OcrLang> {
+        if tr { Some(OcrLang::Tr) } else { en.then_some(OcrLang::En) }
     }
 
     pub(in crate::ocr) fn backend_for(test: &str, lang: Option<OcrLang>) -> Option<Box<dyn OcrBackend>> {
@@ -279,7 +272,7 @@ pub(super) mod real {
                 unsafe { CoInitializeEx(None, mode).ok() }.unwrap();
                 let _apartment = Apartment;
                 let languages = ocr_languages().unwrap();
-                let page = languages.preferred().map(|lang| {
+                let page = preferred(languages).map(|lang| {
                     let backend = windows_backend(lang).unwrap();
                     let page = recognize(&*backend, &render_line(ENGLISH, 0.));
                     assert!(!words(&page).is_empty());
@@ -302,7 +295,7 @@ pub(super) mod real {
     fn recognizes_bgra_colors_with_correct_channel_order() {
         let Some(backend) = backend_for(
             "recognizes_bgra_colors_with_correct_channel_order",
-            ocr_languages().unwrap().preferred(),
+            preferred(ocr_languages().unwrap()),
         ) else {
             return;
         };
@@ -317,7 +310,7 @@ pub(super) mod real {
             })
             .collect();
         let page = backend
-            .recognize(&bgra, pixmap.width(), pixmap.height())
+            .recognize(&bgra, pixmap.width(), pixmap.height(), &Default::default())
             .unwrap();
         let rate = word_rate(ENGLISH, &words(&page), |actual, expected| {
             actual == expected

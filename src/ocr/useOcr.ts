@@ -1,14 +1,15 @@
 import { useCallback, useRef, useState } from "react";
-import { cancelOcr, CoreError, ocrLanguages, onOcrProgress, runOcr, hasScannedPages } from "../api/core";
+import { cancelOcr, CoreError, onOcrProgress, runOcr, hasScannedPages } from "../api/core";
 import { t } from "../i18n";
 import type { NoticeOpts } from "../shell/NoticeBar";
 import type { TabsAction, TabsState } from "../tabs/tabs";
 import { errorMessage } from "../tools/output";
-import { missingLangLines, ocrFinishText, ocrStoppedText } from "./ocrText";
+import { ocrFinishText, ocrStoppedText } from "./ocrText";
 
 export interface OcrJob { tabId: number; docId: number; requestId: string; done: number; total: number }
 const NOTE_RETRY_MS = 1000; // tarama "iptal" dönerse (sayfa listesi değişti) not bir süre sonra yeniden sorulur
 const NOTE_RETRIES = 3;
+export const READ_NOTE_MS = 8000;
 
 interface Deps {
   get(): TabsState;
@@ -19,6 +20,7 @@ interface Deps {
   isActive(docId: number): boolean;
   prepare(): void; // başlarken açık düzenleme kipleri kapanır
   canStart(): boolean; // not ve menü aynı korumadan geçer (pencere açık, tam ekran…)
+  reading(docId: number): "new" | "old" | null; // arka plan okuması: metin geldi / kapalı ya da durdu / henüz bekleniyor
 }
 
 /** Belgede OCR: not, araç, ilerleme, iptal ve bitiş bildirimi. */
@@ -27,10 +29,10 @@ export function useOcr(deps: Deps) {
   dep.current = deps; // çağıranın her çiziminde yeni işlevler gelir: geri çağrılar kararlı kalsın
   const [job, setJob] = useState<OcrJob | null>(null);
   const live = useRef<{ job: OcrJob; finished: Promise<void> } | null>(null);
-  const starting = useRef(false);
   const seq = useRef(0);
-  // "done": kullanıcı notu kapattı ya da OCR başlattı; not bir daha çıkmaz. Yalnız bunlar notu bitirir (sekme değişince not düşse bile yeniden çıkar).
+  // "done": not bir kez gösterildi (süresi dolsa da, sekme değişse de) ya da OCR başlatıldı; bir daha çıkmaz.
   const noteState = useRef(new Map<number, "asking" | "found" | "none" | "done">());
+  const [scans, setScans] = useState<ReadonlyMap<number, boolean>>(new Map()); // taranmış sayfa sorgusunun yanıtı; arama halkası da kullanır
   const retry = useRef(new Map<number, ReturnType<typeof setTimeout>>());
   const pending = useRef(new Map<number, { text: string; opts?: NoticeOpts }>()); // belge etkin değilken biten işin bildirimi
 
@@ -48,14 +50,7 @@ export function useOcr(deps: Deps) {
 
   const start = useCallback(async (tabId: number, docId: number) => {
     if (live.current) { dep.current.notify(docId, t("error.convert_busy"), { kind: "error" }); return; } // başka sekmede OCR sürüyor
-    if (starting.current) return;
-    starting.current = true;
-    try {
-      const langs = await ocrLanguages();
-      if (!dep.current.isActive(docId) || !dep.current.canStart()) return; // bekleme sırasında sekme ya da pencere durumu değişti
-      if (!langs.tr && !langs.en) { dep.current.notify(docId, t("error.ocr_unavailable"), { alert: true, sticky: true, closable: true }); return; }
-    } catch (e) { dep.current.notify(docId, errorMessage(e), { kind: "error" }); return; }
-    finally { starting.current = false; }
+    if (!dep.current.isActive(docId) || !dep.current.canStart()) return; // pencere açık, tam ekran…
     const requestId = `ocr-${++seq.current}`;
     const mine: OcrJob = { tabId, docId, requestId, done: 0, total: 0 };
     noteState.current.set(docId, "done");
@@ -78,7 +73,7 @@ export function useOcr(deps: Deps) {
         }
         if (outcome.cancelled) { if (outcome.recognized > 0) say(docId, ocrStoppedText(outcome), outcome.droppedHistory ? { alert: true, sticky: true, closable: true, sub: [t("mark.historyDropped")] } : undefined); return; }
         if (outcome.total === 0) { say(docId, t("ocr.noScannedDoc")); return; }
-        const sub = [...missingLangLines(outcome.missingLangs), ...(outcome.droppedHistory ? [t("mark.historyDropped")] : [])];
+        const sub = outcome.droppedHistory ? [t("mark.historyDropped")] : [];
         const bad = outcome.failed > 0 || sub.length > 0;
         say(docId, ocrFinishText(outcome), bad ? { alert: true, sticky: true, closable: true, sub, lead: outcome.failed > 0 } : { kind: "ok" });
       } catch (e) {
@@ -104,14 +99,15 @@ export function useOcr(deps: Deps) {
     return l.finished;
   }, [cancel]);
 
-  /** "Taranmış görünüyor" notu: açılıştan ve sonuçsuz aramadan sonra sorulur; yalnız kapatılınca ya da OCR başlayınca biter. */
+  /** Taranmış belge notu: belge başına bir kez, süreli. Okuma açıkken ilk sayfanın metni gelince; kapalıysa ya da durduysa eski metinle. */
   const askNote = useCallback(async (docId: number, tries = NOTE_RETRIES): Promise<void> => {
     const states = noteState.current;
-    if (live.current || states.get(docId) === "done" || states.get(docId) === "asking") return;
+    if (states.get(docId) === "done" || states.get(docId) === "asking") return;
     if (!states.has(docId)) {
       states.set(docId, "asking");
       try {
         const found = await hasScannedPages(docId);
+        setScans((m) => new Map(m).set(docId, found));
         if (states.get(docId) === "asking") states.set(docId, found ? "found" : "none"); // sorgu sürerken OCR başladıysa "done" kalır
       } catch (e) {
         const cancelled = e instanceof CoreError && e.code === "cancelled";
@@ -122,8 +118,11 @@ export function useOcr(deps: Deps) {
     }
     if (states.get(docId) !== "found" || !dep.current.isActive(docId) || live.current) return; // etkin olunca yeniden denenir
     const tabId = dep.current.get().tabs.find((x) => x.doc?.docId === docId)?.id;
-    if (tabId === undefined) return;
-    dep.current.notify(docId, t("ocr.note"), { sticky: true, closable: true, onClose: () => { states.set(docId, "done"); }, action: { label: t("ocr.noteAction"), accent: true, run: () => { void start(tabId, docId); } } });
+    const read = dep.current.reading(docId);
+    if (tabId === undefined || !read) return;
+    states.set(docId, "done");
+    const action = { label: t("ocr.noteAction"), accent: true, run: () => { void start(tabId, docId); } };
+    dep.current.notify(docId, t(read === "new" ? "ocr.readNote" : "ocr.note"), read === "new" ? { closable: true, fit: true, ms: READ_NOTE_MS, action } : { closable: true, action });
   }, [start]);
 
   const forget = useCallback((docId: number) => {
@@ -133,5 +132,13 @@ export function useOcr(deps: Deps) {
     retry.current.delete(docId);
   }, []);
 
-  return { job, start, cancel, cancelAndWait, askNote, forget, flush };
+  const scanned = (docId: number) => scans.get(docId);
+  /** Sayfa eklendi: "taranmış sayfa yok" yanıtı atılır ve yeniden sorulur. */
+  const rescan = (docId: number) => {
+    if (scans.get(docId) !== false) return;
+    setScans((m) => { const next = new Map(m); next.delete(docId); return next; });
+    if (noteState.current.get(docId) === "none") { noteState.current.delete(docId); void askNote(docId); }
+    else void hasScannedPages(docId).then((found) => setScans((m) => new Map(m).set(docId, found)), () => {}); // not bitmiş: yalnız halka için
+  };
+  return { job, start, cancel, cancelAndWait, askNote, forget, flush, scanned, rescan };
 }

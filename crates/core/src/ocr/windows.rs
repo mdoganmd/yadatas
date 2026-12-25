@@ -8,6 +8,7 @@ use ::windows::Graphics::Imaging::{
 use ::windows::Media::Ocr::OcrEngine;
 use ::windows::Win32::System::Com::CoIncrementMTAUsage;
 use ::windows::Win32::System::WinRT::IMemoryBufferByteAccess;
+use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 
 fn winrt_error(err: Error) -> CoreError {
@@ -88,7 +89,13 @@ struct WindowsBackend {
 }
 
 impl OcrBackend for WindowsBackend {
-    fn recognize(&self, bgra: &[u8], width: u32, height: u32) -> Result<OcrPage, CoreError> {
+    fn recognize(
+        &self,
+        bgra: &[u8],
+        width: u32,
+        height: u32,
+        _: &AtomicBool,
+    ) -> Result<OcrPage, CoreError> {
         if width > self.max_dimension || height > self.max_dimension {
             return Err(CoreError::ImageTooLarge);
         }
