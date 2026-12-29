@@ -45,9 +45,9 @@ fn tables_and_images() {
     let c = open("tablolu.udf").content;
     let tables: Vec<&Table> = c.body.iter().filter_map(|b| if let Block::Table(t) = b { Some(t) } else { None }).collect();
     assert_eq!(tables.len(), 2);
-    assert!(tables[0].border && tables[0].rows.len() == 2 && tables[0].rows.iter().all(|r| r.len() == 2));
-    assert!(!tables[1].border && tables[1].rows.len() == 1 && tables[1].rows[0].len() == 2);
-    let Block::Paragraph(p) = &tables[0].rows[1][1][0] else { panic!() };
+    assert!(tables[0].border && tables[0].rows.len() == 2 && tables[0].rows.iter().all(|r| r.cells.len() == 2));
+    assert!(!tables[1].border && tables[1].rows.len() == 1 && tables[1].rows[0].cells.len() == 2);
+    let Block::Paragraph(p) = &tables[0].rows[1].cells[1][0] else { panic!() };
     assert_eq!(ptext(p).trim_end(), "Sağ alt");
 
     let c = open("resimli.udf").content;
@@ -55,7 +55,7 @@ fn tables_and_images() {
     assert!(img.png.starts_with(b"\x89PNG"));
     assert_eq!(img.align, Align::Center);
     let Some(Block::Table(t)) = c.body.iter().find(|b| matches!(b, Block::Table(_))) else { panic!() };
-    assert!(matches!(t.rows[0][0][0], Block::Image(_)));
+    assert!(matches!(t.rows[0].cells[0][0], Block::Image(_)));
 }
 
 #[test]
@@ -299,4 +299,66 @@ fn tab_element_covering_text_keeps_it() {
     let Block::Paragraph(p) = &c.body[0] else { panic!() };
     assert_eq!(ptext(p), "ab\tcd\t");
     assert_eq!(p.runs.iter().map(|r| r.kind).collect::<Vec<_>>(), [RunKind::Text, RunKind::Tab, RunKind::Text, RunKind::Tab]);
+}
+
+#[test]
+fn paragraph_bold_reaches_runs() {
+    let run = |attrs: &str| format!("<content startOffset=\"0\" length=\"1\" {attrs}/>");
+    let runs = ["", "bold=\"false\" italic=\"false\" size=\"9\" family=\"Arial\"", "resolver=\"thin\"", "resolver=\"bare\""].map(run).concat();
+    let xml = format!(
+        "<template><content><![CDATA[a]]></content><styles><style name=\"base\" bold=\"false\" italic=\"false\" size=\"8\" family=\"Courier\"/><style name=\"thin\" bold=\"false\" size=\"10\"/><style name=\"bare\"/></styles><elements resolver=\"base\"><paragraph bold=\"true\" italic=\"true\" size=\"14\" family=\"Times\">{runs}</paragraph></elements></template>"
+    );
+    let c = parse::parse_content(&xml).unwrap();
+    let got: Vec<_> = paras(&c.body)[0].runs.iter().map(|r| (r.bold, r.italic, r.size, r.family.as_deref())).collect();
+    assert_eq!(
+        got,
+        [(true, true, Some(14.0), Some("Times")), (false, false, Some(9.0), Some("Arial")), (false, true, Some(10.0), Some("Times")), (true, true, Some(14.0), Some("Times"))]
+    );
+}
+
+#[test]
+fn list_kinds() {
+    let one = |kind: &str, extra: &str| item(&format!("Numbered=\"true\" ListId=\"1\" ListLevel=\"1\" NumberType=\"NUMBER_TYPE_{kind}\" {extra}"));
+    let got = |xml: String| markers(&xml).into_iter().map(Option::unwrap_or_default).collect::<Vec<_>>();
+    let small = one("NUMBER_TRE", "SecListTypeLevel1=\"NUMBER_TYPE_CHAR_SMALL_PARANTHESE\"");
+    assert_eq!(got(small.repeat(2)), ["a)", "b)"]);
+    assert_eq!(got(one("NUMBER_PARANTHESE_2", "SecListTypeLevel1=\"NUMBER_TYPE_NUMBER_DOT\"")), ["1."]);
+    assert_eq!(got(one("NUMBER_PARANTHESE_2", "")), ["1)"]);
+    // Başka düzeyin türü kullanılmaz.
+    assert_eq!(got(one("NUMBER_DOT", "SecListTypeLevel2=\"NUMBER_TYPE_CHAR_SMALL_DOT\"")), ["1."]);
+    assert_eq!(got(one("NUMBER_PARANTHESE_2", "SecListTypeLevel1=\"\"")), ["1)"]);
+    let other = numbered(2, "1", "NUMBER_DOT");
+    assert_eq!(got([small.clone(), other, small].concat()), ["a)", "1.", "b)"]);
+}
+
+#[test]
+fn web_id_is_one_clean_line() {
+    let web_id = |last: &str| {
+        let xml = format!("<template><content><![CDATA[]]></content><elements></elements>{last}</template>");
+        super::parse::parse_content(&xml).unwrap().web_id
+    };
+    assert_eq!(web_id("<webID id=\"aB1cD2e  -  fG3hI4j\n -\tkL5mN6o=\"/>").as_deref(), Some("aB1cD2e - fG3hI4j - kL5mN6o="));
+    assert_eq!(web_id("<webID id=\"a&#1;b\"/>").as_deref(), Some("ab"));
+    assert_eq!(web_id(&format!("<webID id=\"{}\"/>", "a".repeat(128))).unwrap().len(), 128);
+    for bad in [String::new(), "<webID/>".into(), "<webID id=\"  \"/>".into(), format!("<webID id=\"{}\"/>", "a".repeat(129))] {
+        assert_eq!(web_id(&bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn further_headers_and_footers_stay_as_paragraphs() {
+    let par = |at: usize| format!("<paragraph><content startOffset=\"{at}\" length=\"2\"/></paragraph>");
+    let (h, f) = (|at| format!("<header>{}</header>", par(at)), |at| format!("<footer>{}</footer>", par(at)));
+    let elements = [h(0), f(2), h(4), f(6), par(8)].concat();
+    // Sonraki üst bilginin biçimi ve tablosu da yerinde kalır.
+    let bold = "<paragraph><content startOffset=\"10\" length=\"2\" bold=\"true\"/></paragraph>";
+    let elements = format!("{elements}<header><table><row><cell>{bold}</cell></row></table></header>{}", par(12));
+    let c = super::parse::parse_content(&format!("<template><content><![CDATA[a\nb\nc\nd\ne\nf\ng\n]]></content><elements>{elements}</elements></template>")).unwrap();
+    let text = |blocks: &[Block]| paras(blocks).iter().map(|p| ptext(p).trim_end().to_string()).collect::<Vec<_>>();
+    assert_eq!(text(&c.header.unwrap().blocks), ["a"]);
+    assert_eq!(text(&c.footer.unwrap().blocks), ["b"]);
+    assert_eq!(text(&c.body), ["c", "d", "e", "g"]);
+    let Block::Table(table) = &c.body[3] else { panic!("{:?}", c.body) };
+    let cell = paras(&table.rows[0].cells[0]);
+    assert!(cell[0].runs[0].bold && ptext(cell[0]).starts_with('f'));
 }

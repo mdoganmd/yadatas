@@ -809,14 +809,14 @@ pub(crate) struct UdfJobDto {
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum UdfOutcomeDto {
-    Written { path: PathBuf },
+    Written { path: PathBuf, incomplete: bool },
     Failed { code: &'static str },
 }
 
 impl From<&UdfFileOutcome> for UdfOutcomeDto {
     fn from(value: &UdfFileOutcome) -> Self {
         match value {
-            UdfFileOutcome::Written(path) => Self::Written { path: path.clone() },
+            UdfFileOutcome::Written { path, incomplete } => Self::Written { path: path.clone(), incomplete: *incomplete },
             UdfFileOutcome::Failed(error) => Self::Failed { code: ErrorDto::from(error.clone()).code },
         }
     }
@@ -880,6 +880,12 @@ mod tests {
         assert!(OfficeGate::acquire().is_none());
         drop(first);
         assert!(OfficeGate::acquire().is_some());
+    }
+
+    #[test]
+    fn udf_outcome_serializes_as_the_ts_kind() {
+        let outcome = UdfOutcomeDto::from(&UdfFileOutcome::Written { path: "a.pdf".into(), incomplete: true });
+        assert_eq!(serde_json::to_value(outcome).unwrap(), serde_json::json!({ "kind": "written", "path": "a.pdf", "incomplete": true }));
     }
 
     #[test]

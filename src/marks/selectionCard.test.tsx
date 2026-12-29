@@ -63,7 +63,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("selection card", () => {
   it("is copy-only on a UDF document", async () => {
-    const { container } = mount({ doc: { ...doc(), udf: { signed: false, signRead: true, signers: [], verifyCode: null } } });
+    const { container } = mount({ doc: { ...doc(), udf: { signed: false, signRead: true, signers: [], verifyCode: null, incomplete: false } } });
     await drag(container);
     expect(screen.getByRole("toolbar")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Vurgula" })).toBeNull();

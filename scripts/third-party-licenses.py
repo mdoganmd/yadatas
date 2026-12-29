@@ -60,6 +60,12 @@ def license_files(folder: Path) -> list[Path]:
     return sorted(p for p in folder.iterdir() if p.is_file() and LICENSE_FILE.match(p.name) and p.suffix.lower() != ".spdx")
 
 
+def header_licence(source: Path) -> str:
+    """Lisans dosyasi olmayan, metni kaynak dosyanin ilk yorumunda tasiyan crate icin o yorum."""
+    comment = re.match(r"/\*(.*?)\*/", read(source), re.S).group(1)
+    return "\n".join(re.sub(r"^ \* ?", "", line).rstrip() for line in comment.split("\n")).strip("\n")
+
+
 def rust_packages() -> list[dict]:
     raw = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--offline", "--filter-platform", TARGET],
@@ -124,7 +130,9 @@ def main() -> None:
     for p in crates:
         title = f"{p['name']} {p['version']} (Rust crate, {p['license'] or 'see licence file'})"
         files = license_files(Path(p["manifest_path"]).parent)
-        if not files:
+        if p["name"] == "qrcodegen" and not files:
+            add(title, header_licence(Path(p["manifest_path"]).parent / "src" / "lib.rs"))
+        elif not files:
             notes.append(f"{title}: no licence file in the crate; licence as declared in Cargo.toml: {p['license']}; {p['repository'] or ''}".rstrip("; "))
         for f in files:
             add(title, read(f))

@@ -59,9 +59,8 @@ select option{background:var(--select-option-bg);color:var(--text)}
 .railbox .zv:hover,.pagebox .pg:hover{background:var(--hover)}
 .railbox .zv:focus,.pagebox .pg:focus{background:var(--glass-strong);border-color:var(--accent);color:var(--text)}
 .railbox .zv:disabled,.pagebox .pg:disabled{opacity:var(--opacity-disabled);cursor:default}
-.railbox .tools-btn{background:var(--accent-soft);color:var(--accent)}
+.railbox .tools-btn{background:var(--accent);color:var(--accent-text)}
 .railbox .tools-btn .ic{stroke-width:2.8}
-[data-theme=dark] .railbox .tools-btn{background:var(--accent);color:var(--accent-text)}
 
 .nb-wrap{position:absolute;left:var(--inset-l);right:var(--inset-r);bottom:var(--sp-4);z-index:var(--z-notice);display:flex;justify-content:center;pointer-events:none}
 .nb{pointer-events:auto;display:flex;align-items:center;gap:var(--sp-2);height:var(--nb-h);padding:0 var(--nb-pad-x);max-width:100%;border-radius:var(--r-pill);background:var(--glass-strong);font-size:var(--fs-mi)}

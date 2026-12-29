@@ -378,7 +378,10 @@ export function ConverterSheet({ settings, hidden, addRef, takePendingPaths, job
   const describe = (row: (typeof inputs)[number], outcome: Outcome, kind: BatchKind): RowDone => {
     if (outcome.kind === "failed") return { meta: "", notes: [], end: "fail", error: kind === "mdToPdf" ? mdErrorText(outcome.code) : failText(outcome.code, undefined, "pages" in outcome ? outcome.pages : undefined) };
     if (outcome.kind === "noScannedPages") return { meta: t("ocr.noScanned"), notes: [], end: "skip" };
-    if (kind === "officeToPdf" || kind === "udfToPdf") return { meta: [row.size !== null ? formatBytes(row.size) : null, baseName(outcome.path)].filter(Boolean).join(" · "), notes: [], end: "ok" };
+    if (kind === "officeToPdf" || kind === "udfToPdf") {
+      const notes: Note[] = "incomplete" in outcome && outcome.incomplete ? [{ icon: "alert", warn: true, text: t("convert.udfIncomplete") }] : [];
+      return { meta: [row.size !== null ? formatBytes(row.size) : null, baseName(outcome.path)].filter(Boolean).join(" · "), notes, end: "ok" };
+    }
     if ("webImages" in outcome) { // yalnız Markdown → PDF sonucunda var
       const notes: Note[] = [];
       if (outcome.failedImages > 0) notes.push({ icon: "alert", warn: true, text: t("convert.mdFailedImages", { n: outcome.failedImages }) });

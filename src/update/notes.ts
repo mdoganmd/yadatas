@@ -4,6 +4,26 @@ export interface Notes { added: string[]; fixed: string[] }
 
 /** Sürüm başına "Yenilikler" ve "Düzeltmeler"; package.json sürümünün girdisi yoksa test düşer. */
 export const NOTES: Record<string, Record<Lang, Notes>> = {
+  "1.0.9": {
+    tr: {
+      added: [
+        "UDF tablolarında yazı kaybı giderildi: 1.0.8 ve öncesi, iç içe tablosu ya da bir sayfadan uzun tablo satırı olan bazı belgeleri eksik çeviriyordu; böyle dosyaları yeniden çevirin",
+        "UDF'nin bir kısmı gösterilemezse program uyarır",
+        "UDF belgeleri resmi editördeki görünümüne daha çok benziyor: sütun genişlikleri, kalın yazı, madde işaretleri, imza blokları, gri üst bilgi",
+        "Dosyada varsa sayfanın altında doğrulama karekodu ve UYAP satırı",
+      ],
+      fixed: [],
+    },
+    en: {
+      added: [
+        "Text is no longer lost in UDF tables: 1.0.8 and earlier cut some documents with nested tables or table rows taller than a page; convert such files again",
+        "You get a warning when part of a UDF cannot be shown",
+        "UDF pages look more like the official editor: column widths, bold text, list markers, signature blocks, grey header",
+        "A verification QR code and the UYAP line at the bottom of the page when the file has them",
+      ],
+      fixed: [],
+    },
+  },
   "1.0.8": {
     tr: {
       added: [

@@ -27,7 +27,7 @@ const show = (onMergeOutputs?: (paths: string[]) => void) => render(<ConverterSh
 const button = (name: string) => screen.getByRole("button", { name });
 const add = async (...paths: string[]) => { await act(async () => addRef.current?.(paths)); };
 const row = (name: string) => screen.getByText(name).closest(".cv-row") as HTMLElement;
-const written = (path: string): BatchUdfOutcome => ({ kind: "written", path });
+const written = (path: string, incomplete = false): BatchUdfOutcome => ({ kind: "written", path, incomplete });
 const openUdf = async () => { fireEvent.click(screen.getByRole("radio", { name: "UDF → PDF" })); await act(async () => {}); };
 
 beforeEach(() => {
@@ -91,4 +91,16 @@ it("shows the short failure text live, before the job resolves", async () => {
   act(() => emit({ kind: "finished", file: 0, outcome: { kind: "failed", code: "udf_open_failed" } }));
   expect(row("a.udf")).toHaveTextContent("Açılamadı");
   expect(row("a.udf")).not.toHaveTextContent("Bu UDF dosyası");
+});
+
+it("notes a partly missing file and only that one", async () => {
+  ipc.udf.mockResolvedValueOnce({ cancelled: false, outcomes: [written("D:\\Out\\a.pdf", true), written("D:\\Out\\b.pdf")] });
+  show();
+  await openUdf();
+  await add("C:\\a.udf", "C:\\b.udf");
+  await waitFor(() => expect(button("Dönüştür")).toBeEnabled());
+  fireEvent.click(button("Dönüştür"));
+  await screen.findByText("Tamam");
+  expect(row("a.udf")).toHaveTextContent("Bir kısmı eksik.");
+  expect(row("b.udf")).not.toHaveTextContent("Bir kısmı eksik.");
 });

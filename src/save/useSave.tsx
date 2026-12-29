@@ -264,7 +264,7 @@ export function useSave({ stopOcr, saveBlocked, toolDirty, get, dispatch, setNot
       const path = await pickFile({ defaultPath: x.path && cut > 0 ? `${x.path.slice(0, cut + 1)}${name}` : name, filters: [{ name: t("dialog.pdfFilter"), extensions: ["pdf"] }] });
       if (!path) return GAVE_UP;
       await saveUdfPdf(x.doc!.docId, path);
-      setNotice(t("udf.savedPdf"), { kind: "ok", closable: true, action: { label: t("udf.open"), run: () => { void openFile?.(path); } } });
+      setNotice(t("udf.savedPdf"), { kind: "ok", closable: true, sub: x.doc!.udf?.incomplete ? [t("udf.incomplete")] : undefined, action: { label: t("udf.open"), run: () => { void openFile?.(path); } } });
       return { ok: true };
     } catch (e) { return { ok: false, reason: saveError(e) }; }
   });

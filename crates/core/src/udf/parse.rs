@@ -258,14 +258,21 @@ impl Ctx<'_> {
         let raw = String::from_utf16_lossy(&self.text[o..e]);
         let res = n.attr("resolver").or(par.attr("resolver")).unwrap_or(&self.root_resolver);
         let st = self.styles.get(res).cloned().unwrap_or_default();
+        // Parçanın kendi stili varsa o paragraftan önce gelir; yoksa paragraf stilden önce.
+        let own = n.attr("resolver").is_some();
+        let flag = |k: &str, style: Option<bool>| n.flag(k).or(if own { style.or(par.flag(k)) } else { par.flag(k).or(style) }).unwrap_or(false);
+        let size = |node: &Node| node.clamped("size", 1.0, 1000.0);
+        let size = size(n).or(if own { st.size.or_else(|| size(par)) } else { size(par).or(st.size) });
+        let (of_style, of_par) = (st.family.as_deref(), par.attr("family"));
+        let family = n.attr("family").or(if own { of_style.or(of_par) } else { of_par.or(of_style) });
         let mk = |text: &str, kind| Run {
             kind,
             text: text.to_string(),
-            bold: n.flag("bold").or(st.bold).unwrap_or(false),
-            italic: n.flag("italic").or(st.italic).unwrap_or(false),
+            bold: flag("bold", st.bold),
+            italic: flag("italic", st.italic),
             underline: n.flag("underline").unwrap_or(false),
-            size: n.clamped("size", 1.0, 1000.0).or(st.size),
-            family: n.attr("family").map(str::to_string).or_else(|| st.family.clone()),
+            size,
+            family: family.map(str::to_string),
             color: n.attr("foreground").and_then(|v| v.trim().parse::<i64>().ok()).map(|c| (c as u32) & 0xff_ffff),
         };
         if kind == RunKind::Tab && raw.is_empty() {
@@ -317,7 +324,8 @@ impl Ctx<'_> {
                 1
             }
         };
-        Some(number_marker(p.attr("NumberType").unwrap_or(""), n))
+        let kind = p.attr(&format!("SecListTypeLevel{level}")).filter(|k| !k.is_empty()).or(p.attr("NumberType"));
+        Some(number_marker(kind.unwrap_or(""), n))
     }
 
     fn paragraph(&mut self, p: &Node) -> Vec<Block> {
@@ -344,7 +352,7 @@ impl Ctx<'_> {
                 if !runs.is_empty() {
                     out.push(Block::Paragraph(new(std::mem::take(&mut runs))));
                 }
-                out.extend(image(k, align));
+                out.push(image(k, align));
             } else if matches!(k.tag.as_str(), "content" | "field" | "space" | "tab") || k.attr("startOffset").is_some() {
                 self.runs(k, p, &mut runs);
             }
@@ -362,14 +370,30 @@ impl Ctx<'_> {
     fn block(&mut self, k: &Node) -> Vec<Block> {
         match k.tag.as_str() {
             "paragraph" => self.paragraph(k),
-            "image" => image(k, Align::Left).into_iter().collect(),
+            "image" => vec![image(k, Align::Left)],
             "table" => {
-                let rows = k.kids.iter().filter(|r| r.tag == "row").map(|r| r.kids.iter().filter(|c| c.tag == "cell").map(|c| self.blocks_of(c)).collect()).collect();
+                let table_spans = column_spans(k);
+                let rows = k
+                    .kids
+                    .iter()
+                    .filter(|r| r.tag == "row")
+                    .map(|r| {
+                        let cells: Vec<Vec<Block>> = r.kids.iter().filter(|c| c.tag == "cell").map(|c| self.blocks_of(c)).collect();
+                        let fits = |s: &Vec<f32>| s.len() == cells.len();
+                        let spans = column_spans(r).filter(fits).or_else(|| table_spans.clone().filter(fits)).unwrap_or_default();
+                        Row { spans, min_height: r.clamped("height", 0.0, 5000.0).unwrap_or(0.0), cells }
+                    })
+                    .collect();
                 vec![Block::Table(Table { rows, border: k.attr("border") == Some("borderCell") })]
             }
             _ => Vec::new(),
         }
     }
+}
+
+/// `columnSpans="91,109"`; biri bile pozitif, makul bir sayı değilse hiçbiri kullanılmaz.
+fn column_spans(n: &Node) -> Option<Vec<f32>> {
+    n.attr("columnSpans")?.split(',').map(|s| s.trim().parse::<f32>().ok().filter(|v| *v > 0.0 && *v <= 1e6)).collect()
 }
 
 /// `konum:hizalama:dolgu`; hizalama javax.swing.text.TabStop değeridir (1 sağ, 2 orta, diğerleri sol).
@@ -400,7 +424,8 @@ fn number_marker(kind: &str, n: usize) -> String {
     } else {
         return format!("{n}.");
     };
-    let suffix = if kind.ends_with("_PARENTHESIS") { ")" } else if kind.ends_with("_TRE") { "-" } else { "." };
+    // Resmi editör iki yazımı da kullanır ve sonuna sayı ekleyebilir (`_PARANTHESE_2`).
+    let suffix = if kind.contains("_PARANTHESE") || kind.contains("_PARENTHESIS") { ")" } else if kind.ends_with("_TRE") { "-" } else { "." };
     text + suffix
 }
 
@@ -430,10 +455,9 @@ fn roman(mut n: usize) -> String {
     out
 }
 
-/// Bozuk ya da boş resim belgeyi düşürmez: yerine bir şey konmaz.
-fn image(n: &Node, align: Align) -> Option<Block> {
-    let png = b64(n.attr("imageData")?);
-    (!png.is_empty()).then_some(Block::Image(ImageBlock { png, align }))
+/// Bozuk ya da boş resim de blok olur: dizgi onu atlar ve belge eksik sayılır.
+fn image(n: &Node, align: Align) -> Block {
+    Block::Image(ImageBlock { png: b64(n.attr("imageData").unwrap_or_default()), align })
 }
 
 fn header_footer(n: &Node, ctx: &mut Ctx) -> HeaderFooter {
@@ -514,10 +538,11 @@ pub(crate) fn parse_content(xml: &str) -> Result<UdfContent, CoreError> {
     for k in elements.map(|e| e.kids.as_slice()).unwrap_or_default() {
         ctx.first_start = None;
         match k.tag.as_str() {
-            "header" => header = Some(header_footer(k, &mut ctx)),
-            "footer" => footer = Some(header_footer(k, &mut ctx)),
-            _ => {
-                let bs = ctx.block(k);
+            // İlki geçerlidir; sonrakiler belgedeki yerinde gövdeye girer.
+            "header" if header.is_none() => header = Some(header_footer(k, &mut ctx)),
+            "footer" if footer.is_none() => footer = Some(header_footer(k, &mut ctx)),
+            tag => {
+                let bs = if matches!(tag, "header" | "footer") { ctx.blocks_of(k) } else { ctx.block(k) };
                 items.extend(bs.into_iter().map(|b| (ctx.first_start, b)));
             }
         }
@@ -561,5 +586,11 @@ pub(crate) fn parse_content(xml: &str) -> Result<UdfContent, CoreError> {
     }
     body.extend(added.map(|(_, b)| b));
 
-    Ok(UdfContent { text: text.clone(), page, styles: styles.clone(), body, header, footer })
+    let web_id = root
+        .child("webID")
+        .and_then(|w| w.attr("id"))
+        .map(|id| id.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).collect::<String>())
+        .filter(|id| (1..=128).contains(&id.chars().count()));
+
+    Ok(UdfContent { text: text.clone(), page, styles: styles.clone(), body, header, footer, web_id })
 }

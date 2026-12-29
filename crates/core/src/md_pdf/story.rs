@@ -5,6 +5,7 @@ use crate::CoreError;
 use mupdf::pdf::{LinkAction, PdfAction, PdfDestination, PdfDocument, PdfLink, PdfObject, PdfWriteOptions};
 use mupdf::{Colorspace, ColorParams, DestinationKind, DocumentWriter, Font, Image, Matrix, Outline, Rect, Story, StoryPosition, Text, TreeArchive};
 use mupdf::{document::Location, link::LinkDestination};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -47,6 +48,8 @@ pub struct RenderStats {
     pub path: PathBuf,
     /// Sayfaya sığmayan tablo sayısı (çok sütunlu ya da sayfadan yüksek satırlı); Task 3 satır notuna çevirir.
     pub overflowed_tables: u32,
+    /// Çizilmesi gereken harflerin bir kısmı PDF'te yok (`StorySpec::check`; Markdown'da hep `false`).
+    pub incomplete: bool,
 }
 
 // Yalnız testlerde: sayfa döngüsüne kanca ve "dizgi ilerlemiyor" durumunu zorlama.
@@ -321,7 +324,17 @@ pub(crate) struct StorySpec<'a> {
     pub info: Vec<(&'static str, String)>,
     /// Üstüne çizilen şey toplam sayfa sayısını istiyorsa: dizgi bir kez daha, toplam bilinerek yapılır.
     pub needs_total: bool,
+    /// Sayfadan uzun satırı olan tabloların HTML'deki sıra numaralarını alır; yeni gövde döner, `None` ise dizgi kalır.
+    pub relayout: Option<Relayout<'a>>,
+    /// Yayımlamadan önce (belge, sayfa sayısı): metin eksik mi.
+    pub check: Option<Check<'a>>,
 }
+
+pub(crate) type Relayout<'a> = &'a mut dyn FnMut(&[usize]) -> Option<String>;
+pub(crate) type Check<'a> = &'a mut dyn FnMut(&PdfDocument, u32) -> Result<bool, mupdf::Error>;
+
+/// `relayout` turu üst sınırı: kötü niyetli belge dizgiyi sonsuza yineletmesin.
+const MAX_RELAYOUTS: u32 = 8;
 
 /// `<tag ...>` başlangıcının sonu (`>` dahil) ya da yoksa `None`; tırnak içindeki `>` sayılmaz.
 fn tag_end(html: &str, start: usize) -> Option<usize> {
@@ -570,7 +583,7 @@ pub(crate) fn render_html_with(
         None => Font::new("Helvetica"),
     }
     .map_err(pdf_err)?;
-    let spec = StorySpec { html, geometry: setup.into(), css: build_css(fonts), fonts, images, title, info: Vec::new(), needs_total: false };
+    let spec = StorySpec { html, geometry: setup.into(), css: build_css(fonts), fonts, images, title, info: Vec::new(), needs_total: false, relayout: None, check: None };
     render_story(spec, &mut |device, page, _| draw_page_number(device, &number_font, setup, page), out, cancel, stem)
 }
 
@@ -582,7 +595,7 @@ pub(crate) fn render_story(
     cancel: &AtomicBool,
     stem: Option<&str>,
 ) -> Result<RenderStats, CoreError> {
-    let StorySpec { html, geometry, css, fonts, images, title, info, needs_total } = spec;
+    let StorySpec { html, geometry, css, fonts, images, title, info, needs_total, mut relayout, check } = spec;
     check_cancel(cancel)?;
     if out.exists() {
         return Err(CoreError::TargetExists);
@@ -594,18 +607,31 @@ pub(crate) fn render_story(
     // Tablolar önce kendi doğal genişlikleriyle dizilir. Sayfadan taşan (yatayda) bir tablo varsa o tablolar için
     // sözcük kırmayı açıp bir kez daha dizilir; kısa sözcükler normal tablolarda hiç kırılmaz.
     let mut wrap: HashSet<String> = HashSet::new();
+    let mut body = Cow::Borrowed(html);
+    let mut rounds = 0;
     let laid = loop {
-        let prepared = prepare_html(html, &sizes, content_size, &wrap);
+        let prepared = prepare_html(&body, &sizes, content_size, &wrap);
         let laid = layout_pass(&prepared, geometry, &css, images, fonts, &mut *overlay, 0, out, cancel)?;
         let wide: Vec<String> = laid.collected.overflow.iter().filter(|(id, (wide, _))| *wide && !wrap.contains(*id)).map(|(id, _)| id.clone()).collect();
-        if wide.is_empty() {
-            break laid;
+        if !wide.is_empty() {
+            wrap.extend(wide);
+            continue;
         }
-        wrap.extend(wide);
+        if let Some(relayout) = relayout.as_mut().filter(|_| rounds < MAX_RELAYOUTS) {
+            let tall: Vec<usize> = laid.collected.overflow.iter().filter(|(_, (_, tall))| *tall).filter_map(|(id, _)| id.strip_prefix(TABLE_ID_PREFIX)?.parse().ok()).collect();
+            if let Some(new) = (!tall.is_empty()).then(|| relayout(&tall)).flatten() {
+                // Tablo kimlikleri yeni HTML'de kayar.
+                wrap.clear();
+                body = Cow::Owned(new);
+                rounds += 1;
+                continue;
+            }
+        }
+        break laid;
     };
     // Üst/alt bilgi toplam sayfa sayısını istiyorsa son düzen bir kez daha, toplam bilinerek çizilir.
     let laid = if needs_total {
-        let prepared = prepare_html(html, &sizes, content_size, &wrap);
+        let prepared = prepare_html(&body, &sizes, content_size, &wrap);
         layout_pass(&prepared, geometry, &css, images, fonts, &mut *overlay, laid.pages, out, cancel)?
     } else {
         laid
@@ -626,6 +652,9 @@ pub(crate) fn render_story(
     if !files.is_empty() {
         doc.subset_fonts(&[], &files).map_err(pdf_err)?;
     }
+    // Denetim hata verirse belge yine yayımlanır, uyarı çıkmaz.
+    let incomplete = check.and_then(|check| check(&doc, pages).ok()).unwrap_or(false);
+    check_cancel(cancel)?;
 
     let (fin, file) = create_temp_file(out)?;
     drop(file);
@@ -654,7 +683,7 @@ pub(crate) fn render_story(
             }
         }
     };
-    Ok(RenderStats { pages, path, overflowed_tables })
+    Ok(RenderStats { pages, path, overflowed_tables, incomplete })
 }
 
 fn set_title(doc: &mut PdfDocument, title: &str) -> Result<(), mupdf::Error> {

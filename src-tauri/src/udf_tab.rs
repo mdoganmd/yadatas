@@ -4,7 +4,7 @@ use crate::dto::{DocInfoDto, ErrorDto, UdfInfoDto, UdfSignerDto};
 use crate::sessions::Sessions;
 use crate::store::{stamp, Resume};
 use pdf_core::udf::sign::{read_signers, udf_meta, UdfSigner};
-use pdf_core::udf::{read_package, render_udf, UdfMeta};
+use pdf_core::udf::{read_package, render_udf};
 use pdf_core::{DocInfo, DocWorker};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -19,6 +19,8 @@ pub(crate) struct UdfEntry {
     pub verify_code: Option<String>,
     /// `sign.sgn` var mı.
     pub signed: bool,
+    /// Metnin bir kısmı PDF'e çıkmadı.
+    pub incomplete: bool,
 }
 
 pub(crate) fn is_udf(path: &Path) -> bool {
@@ -43,8 +45,8 @@ pub(crate) fn open_udf(data_dir: &Path, source: &Path) -> Result<(PathBuf, UdfEn
             let meta = udf_meta(&s, package.verify_code.as_deref());
             (Ok(s), meta)
         }
-        Some(Err(_)) => (Err(()), UdfMeta::default()),
-        None => (Ok(Vec::new()), UdfMeta::default()),
+        Some(Err(_)) => (Err(()), udf_meta(&[], package.verify_code.as_deref())),
+        None => (Ok(Vec::new()), udf_meta(&[], package.verify_code.as_deref())),
     };
     let dir = tmp_dir(data_dir);
     std::fs::create_dir_all(&dir).map_err(|_| ErrorDto::code("internal"))?;
@@ -52,11 +54,14 @@ pub(crate) fn open_udf(data_dir: &Path, source: &Path) -> Result<(PathBuf, UdfEn
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let temp = dir.join(format!("{:016x}.pdf", nanos.rotate_left(17) ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(std::process::id())));
     let title = source.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if let Err(e) = render_udf(&package.content, &meta, &temp, &title, &AtomicBool::new(false), None) {
-        remove_temp(&temp);
-        return Err(e.into());
-    }
-    let entry = UdfEntry { source: source.to_path_buf(), temp: temp.clone(), signers, verify_code: package.verify_code, signed: package.sign.is_some() };
+    let incomplete = match render_udf(&package.content, &meta, &temp, &title, &AtomicBool::new(false), None) {
+        Ok(stats) => stats.incomplete,
+        Err(e) => {
+            remove_temp(&temp);
+            return Err(e.into());
+        }
+    };
+    let entry = UdfEntry { source: source.to_path_buf(), temp: temp.clone(), signers, verify_code: package.verify_code, signed: package.sign.is_some(), incomplete };
     Ok((temp, entry))
 }
 
@@ -76,6 +81,7 @@ fn info_dto(u: &UdfEntry) -> UdfInfoDto {
         sign_read: u.signers.is_ok(),
         signers: signers.iter().map(|s| UdfSignerDto { name: s.name.clone(), issuer: s.issuer.clone(), signed_at: s.signed_at.clone() }).collect(),
         verify_code: u.verify_code.clone(),
+        incomplete: u.incomplete,
     }
 }
 

@@ -1,12 +1,13 @@
 [package]
 name = "pdf-core"
-version = "1.0.8"
+version = "1.0.9"
 edition = "2021"
 license = "AGPL-3.0-only"
 
 [dependencies]
 mupdf = { version = "0.8", default-features = false, features = ["base14-fonts", "docx-output"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
+qrcodegen = "1.8.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tiff = { version = "0.11.3", default-features = false, features = ["deflate", "lzw"] }
@@ -19,3 +20,4 @@ windows = { version = "=0.62.2", features = ["Foundation", "Foundation_Collectio
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
+rqrr = { version = "0.11.0", default-features = false }

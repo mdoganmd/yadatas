@@ -215,6 +215,8 @@ export interface UdfInfo {
   signRead: boolean;
   signers: { name: string; issuer: string; signedAt: string | null }[];
   verifyCode: string | null;
+  /** Metnin bir kısmı PDF'e geçmedi. */
+  incomplete: boolean;
 }
 export interface PageRef {
   source: number;
@@ -822,7 +824,7 @@ export type BatchOfficeResult = { outcomes: BatchOfficeOutcome[]; cancelled: boo
 export const batchOfficePdf = (job: { inputs: string[]; outDir: string | null }, jobId: string) => call<BatchOfficeResult>("batch_office_pdf", { job, jobId });
 export const onBatchOfficeProgress = (cb: (event: BatchOfficeProgress) => void, jobId: string) =>
   onBatchText<BatchOfficeOutcome>("batch-office-progress", cb as (event: BatchTextProgress<BatchOfficeOutcome>) => void, jobId);
-export type BatchUdfOutcome = { kind: "written"; path: string } | { kind: "failed"; code: ErrorCode };
+export type BatchUdfOutcome = { kind: "written"; path: string; incomplete: boolean } | { kind: "failed"; code: ErrorCode };
 export type BatchUdfProgress = { kind: "started"; file: number } | { kind: "finished"; file: number; outcome: BatchUdfOutcome };
 export type BatchUdfResult = { outcomes: BatchUdfOutcome[]; cancelled: boolean };
 export const batchUdfPdf = (job: { inputs: string[]; outDir: string | null }, jobId: string) => call<BatchUdfResult>("batch_udf_pdf", { job, jobId });

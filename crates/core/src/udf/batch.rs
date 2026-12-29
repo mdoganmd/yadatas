@@ -1,7 +1,7 @@
 //! UDF → PDF toplu işi: her `.udf` için bir PDF; bir dosyanın hatası ötekileri durdurmaz.
 use super::render::{render_udf_with, UdfFonts};
 use super::sign::{read_signers, udf_meta};
-use super::{read_package, UdfMeta};
+use super::read_package;
 use crate::convert::path_stem;
 use crate::md_pdf::windows_fonts_dir;
 use crate::names::unique_path_with_extension;
@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub enum UdfFileOutcome {
-    Written(PathBuf),
+    Written { path: PathBuf, incomplete: bool },
     Failed(CoreError),
 }
 
@@ -42,7 +42,7 @@ pub fn convert_udf(inputs: Vec<PathBuf>, dir: Option<&Path>, cancel: &Arc<Atomic
         }
         emit(UdfProgress::Started { file });
         let outcome = match convert_one(input, dir, cancel, &fonts) {
-            Ok(path) => UdfFileOutcome::Written(path),
+            Ok((path, incomplete)) => UdfFileOutcome::Written { path, incomplete },
             Err(CoreError::Cancelled) => {
                 result.cancelled = true;
                 return result;
@@ -56,17 +56,18 @@ pub fn convert_udf(inputs: Vec<PathBuf>, dir: Option<&Path>, cancel: &Arc<Atomic
     result
 }
 
-fn convert_one(input: &Path, dir: Option<&Path>, cancel: &AtomicBool, fonts: &UdfFonts) -> Result<PathBuf, CoreError> {
+fn convert_one(input: &Path, dir: Option<&Path>, cancel: &AtomicBool, fonts: &UdfFonts) -> Result<(PathBuf, bool), CoreError> {
     let stem = path_stem(input)?;
     let package = read_package(input)?;
     // İmza okunamazsa PDF yine yazılır; yalnız imza bilgisi düşer.
     let meta = match package.sign.as_deref().map(read_signers) {
         Some(Ok(signers)) => udf_meta(&signers, package.verify_code.as_deref()),
-        _ => UdfMeta::default(),
+        _ => udf_meta(&[], package.verify_code.as_deref()),
     };
     let folder = dir.or_else(|| input.parent()).ok_or(CoreError::InvalidName)?;
     let target = unique_path_with_extension(folder, &stem, "", ".pdf");
-    Ok(render_udf_with(&package.content, &meta, &target, &stem, cancel, Some(&stem), fonts)?.path)
+    let stats = render_udf_with(&package.content, &meta, &target, &stem, cancel, Some(&stem), fonts)?;
+    Ok((stats.path, stats.incomplete))
 }
 
 #[cfg(test)]
@@ -110,18 +111,41 @@ mod tests {
         let dir = Dir::new();
         let r = run(&["duz-dilekce.udf", "bozuk-zip.udf", "iki-imzali.udf"], &dir, &not_cancelled());
         assert!(!r.cancelled);
-        assert!(matches!(r.outcomes[0], UdfFileOutcome::Written(_)));
+        assert!(matches!(r.outcomes[0], UdfFileOutcome::Written { incomplete: false, .. }));
         assert!(matches!(r.outcomes[1], UdfFileOutcome::Failed(CoreError::UdfOpenFailed)));
-        let UdfFileOutcome::Written(path) = &r.outcomes[2] else { panic!("{:?}", r.outcomes[2]) };
+        let UdfFileOutcome::Written { path, .. } = &r.outcomes[2] else { panic!("{:?}", r.outcomes[2]) };
         let doc = Document::open(path.to_str().unwrap()).unwrap();
         assert!(doc.metadata(MetadataName::Keywords).unwrap().contains("AB12CD34"));
+    }
+
+    #[test]
+    fn unsigned_and_unreadable_signature_still_draw_the_code() {
+        let dir = Dir::new();
+        let r = run(&["karar.udf", "imza-bozuk-kodlu.udf"], &dir, &not_cancelled());
+        for outcome in &r.outcomes {
+            let UdfFileOutcome::Written { path, incomplete: false } = outcome else { panic!("{outcome:?}") };
+            assert_eq!(crate::udf::render_tests::qr_codes(path, 0), ["https://evrakdogrula.uyap.gov.tr/UyDuRmA00KoD11"]);
+        }
+        assert_eq!(r.outcomes.len(), 2);
+    }
+
+    #[test]
+    fn incomplete_file_is_written_and_the_batch_goes_on() {
+        let dir = Dir::new();
+        // duz-dilekce'de geçen, sekmeli'de geçmeyen sözcük çizilmez.
+        crate::udf::render::DROP_WORD.with(|w| *w.borrow_mut() = Some("MAHKEMES".into()));
+        let r = run(&["duz-dilekce.udf", "sekmeli.udf"], &dir, &not_cancelled());
+        crate::udf::render::DROP_WORD.with(|w| *w.borrow_mut() = None);
+        let UdfFileOutcome::Written { path, incomplete: true } = &r.outcomes[0] else { panic!("{:?}", r.outcomes[0]) };
+        assert!(path.exists());
+        assert!(matches!(r.outcomes[1], UdfFileOutcome::Written { incomplete: false, .. }), "{:?}", r.outcomes[1]);
     }
 
     #[test]
     fn turkish_spaced_name() {
         let dir = Dir::new();
         let r = run(&["Örnek Dilekçe ğüşıöç.udf"], &dir, &not_cancelled());
-        let UdfFileOutcome::Written(path) = &r.outcomes[0] else { panic!() };
+        let UdfFileOutcome::Written { path, .. } = &r.outcomes[0] else { panic!() };
         assert_eq!(path.file_name().unwrap().to_string_lossy(), "Örnek Dilekçe ğüşıöç.pdf");
     }
 
@@ -130,7 +154,7 @@ mod tests {
         let dir = Dir::new();
         std::fs::write(dir.0.join("duz-dilekce.pdf"), b"x").unwrap();
         let r = run(&["duz-dilekce.udf"], &dir, &not_cancelled());
-        let UdfFileOutcome::Written(path) = &r.outcomes[0] else { panic!() };
+        let UdfFileOutcome::Written { path, .. } = &r.outcomes[0] else { panic!() };
         assert_eq!(path.file_name().unwrap().to_string_lossy(), "duz-dilekce (2).pdf");
     }
 

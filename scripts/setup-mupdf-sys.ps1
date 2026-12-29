@@ -105,6 +105,7 @@ foreach ($p in Get-ChildItem $patchDir -Filter '*.patch' | Sort-Object @{ Expres
         'story-restart-root-crash.patch' { 28 } # story-layout sonrası
         'stext-stroke-widen-once.patch' { 29 }
         'ocr-memory-data.patch' { 30 } # g4-encoder ile aynı build.rs satırlarına dayanır
+        'story-no-kern.patch' { 31 } # story-layout ve story-text-fidelity sonrası
         default { 0 }
     }
 } }, Name) {
@@ -184,8 +185,10 @@ $checks = @{
     'mupdf/source/fitz/output-docx.c' = @('fz_new_buffer_from_image_as_png', 'fz_var(type);', 'sqrtf(ctm.a * ctm.a', 'image_as_png_with_mask', 'image_transformed', 'hypotf(ctm.a, ctm.b)', 'fz_write_pixmap_as_jpeg(ctx, out, pix, 90, 0)')
     'mupdf/thirdparty/extract/src/docx.c' = @('<a:ext cx=\"%i\"', '(11906 - 2 * 1440) * 635.0', 'resim gibi paragraf olmayan ogeler atlanir')
     'mupdf/thirdparty/extract/src/extract.c' = @('images_t images = *o_images;', '<w:pageBreakBefore/>')
-    'mupdf/source/html/html-layout.c' = @('no_ligature_features, nelem(no_ligature_features)', 'fz_story_restart_key', '2 * flow->box->s.layout.em', 'pos.rect.y1 = node->y + node->h;', 'first_entry && box->up && box->up->down == box')
-    'mupdf/source/html/css-apply.c' = 'Diskten yedek yazi tipi yok'
+    'mupdf/source/html/html-layout.c' = @('no_ligature_features, nelem(no_ligature_features)', 'fz_story_restart_key', '2 * flow->box->s.layout.em', 'pos.rect.y1 = node->y + node->h;', 'first_entry && box->up && box->up->down == box',
+        'walker->no_kern = no_kern;', 'nelem(no_ligature_features) - !walker->no_kern')
+    'mupdf/source/html/css-apply.c' = @('Diskten yedek yazi tipi yok', 'style->no_kern = !strcmp(font_variant, "yd-no-kern");')
+    'mupdf/source/html/html-imp.h' = 'unsigned int no_kern : 1;'
     'mupdf/source/pdf/pdf-font-add.c' = 'if (table[gid] == 0 && ucs >= 0x20)'
     'mupdf/source/fitz/stext-device.c' = @('(flags & FZ_STEXT_VECTOR_IS_RECTANGLE) ? 0 : sp->exp', 'if (fz_is_valid_rect(sp.leftovers))')
     'mupdf/source/fitz/time.c'     = 'wchar_from_utf8_with_suffix(mode, L''N'')'

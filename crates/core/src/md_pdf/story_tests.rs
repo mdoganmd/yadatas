@@ -145,6 +145,14 @@ fn render_turkish_text_searchable_and_copyable() {
     assert!(!doc.load_page(0).unwrap().search("İğne", 4).unwrap().is_empty());
 }
 
+// UDF'e özel harf aralığı ayarı Markdown'a sızmaz: genişlik MuPDF yamasından önceki ölçüm.
+#[test]
+fn render_keeps_kerning() {
+    let (_d, out, _) = simple("<p>AVUKAT</p>");
+    let (_, r) = lines(&out, 0).remove(0);
+    assert!((r.x1 - r.x0 - 35.739).abs() <= 0.05, "{}", r.x1 - r.x0);
+}
+
 #[test]
 fn render_headings_become_outline() {
     let html = format!(

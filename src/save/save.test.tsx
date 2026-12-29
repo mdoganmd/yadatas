@@ -31,16 +31,16 @@ function Harness() {
   tabs = useTabs();
   const [notice, setNotice] = useState<Notice | null>(null);
   api = useSave({ get: tabs.get, dispatch: tabs.dispatch, setNotice: (text, opts) => setNotice((last) => text === null ? null : {
-    id: (last?.id ?? 0) + 1, text, kind: opts?.kind ?? "info", sticky: opts?.kind === "error" || !!opts?.sticky, action: opts?.action,
+    id: (last?.id ?? 0) + 1, text, kind: opts?.kind ?? "info", sticky: opts?.kind === "error" || !!opts?.sticky, action: opts?.action, sub: opts?.sub,
   }), closeTab: (id) => tabs.dispatch({ type: "close", tabId: id }), closeApp, openFile: (p) => openFile(p), onHistoryCleared: historyCleared, confirmRedact: (id) => confirmRedact(id) });
   return (<div><div data-testid="notice"><NoticeBar notice={notice} onDismiss={() => setNotice(null)} /></div><output data-testid="saving">{[...api.saving].join(",")}</output>{api.dialog}</div>);
 }
-interface Spec { udf?: boolean; name: string; signed?: boolean; dirty?: boolean; asked?: boolean; redacted?: number }
+interface Spec { udf?: boolean; incomplete?: boolean; name: string; signed?: boolean; dirty?: boolean; asked?: boolean; redacted?: number }
 function setup(specs: Spec[]) {
   render(<Harness />);
   act(() => {
     specs.forEach((s, i) => {
-      const doc = { ...mk(i + 1, s.name, s.signed), redacted: s.redacted ?? 0, ...(s.udf ? { udf: { signed: false, signRead: true, signers: [], verifyCode: null } } : {}) };
+      const doc = { ...mk(i + 1, s.name, s.signed), redacted: s.redacted ?? 0, ...(s.udf ? { udf: { signed: false, signRead: true, signers: [], verifyCode: null, incomplete: !!s.incomplete } } : {}) };
       tabs.dispatch({ type: "openStart", path: `D:\\x\\${s.name}`, fileName: s.name });
       tabs.dispatch({ type: "opened", tabId: i + 1, doc });
       if (s.dirty !== false) tabs.dispatch({ type: "edited", tabId: i + 1, doc });
@@ -1007,6 +1007,13 @@ describe("UDF save as PDF", () => {
     expect(notice()).toContain(t("udf.savedPdf"));
     await press(t("udf.open"));
     expect(openFile).toHaveBeenCalledWith("D:\\x\\d.pdf");
+  });
+  it.each([true, false])("adds the missing text line only when incomplete (%s)", async (incomplete) => {
+    setup([{ name: "d.udf", udf: true, dirty: false, incomplete }]);
+    saveDialog.mockResolvedValue("D:\\x\\d.pdf");
+    await run(() => api.saveAs(1));
+    expect(notice()).toContain(t("udf.savedPdf"));
+    expect(notice()!.includes(t("udf.incomplete"))).toBe(incomplete);
   });
   it("shows the target_open error text", async () => {
     setup([{ name: "d.udf", udf: true, dirty: false }]);

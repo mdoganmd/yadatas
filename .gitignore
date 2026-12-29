@@ -14,3 +14,12 @@ tests/fixtures/deneme/
 # Gerçek UDF örnekleri kişisel veri içerir; yalnız bu bilgisayarda kalır.
 tests/fixtures/udf/
 tests/fixtures/ocr-gercek/
+
+# Kullanıcının deneme belgeleri; yalnız bu bilgisayarda kalır.
+tests/fixtures/**/*deneme*
+tests/fixtures/md5b/Adsız.pdf
+tests/fixtures/md5b/resimli/
+tests/fixtures/udf-sentetik/turkce.pdf
+
+_edge/
+*.tsbuildinfo

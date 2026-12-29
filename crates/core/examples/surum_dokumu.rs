@@ -160,7 +160,7 @@ fn convert(input: &Path, ext: &str, dir: &Path) -> (Value, Option<PathBuf>) {
     let cancel = Arc::new(AtomicBool::new(false));
     if ext == "udf" {
         return match convert_udf(vec![input.to_owned()], Some(dir), &cancel, |_| {}).outcomes.pop() {
-            Some(UdfFileOutcome::Written(p)) => (json!({"ok": true}), Some(p)),
+            Some(UdfFileOutcome::Written { path, incomplete }) => (json!({"ok": true, "incomplete": incomplete}), Some(path)),
             Some(UdfFileOutcome::Failed(e)) => (json!({"error": code(&e)}), None),
             None => (json!({"error": "sonuç yok"}), None),
         };

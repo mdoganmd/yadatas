@@ -6,7 +6,8 @@ using namespace System.Security.Cryptography
 using namespace System.Security.Cryptography.X509Certificates
 using namespace System.Security.Cryptography.Pkcs
 
-param([switch]$OnlyUzun) # -OnlyUzun: imzalı örnekleri (her çalıştırmada yeni anahtar) yeniden üretmeden uzun.udf'ye kadar üretir
+param([switch]$OnlyUzun, # -OnlyUzun: imzalı örnekleri (her çalıştırmada yeni anahtar) yeniden üretmeden uzun.udf'ye kadar üretir
+    [switch]$OnlyKarar) # -OnlyKarar: yalnız ic-ice-tablo, karar ve imza-bozuk-kodlu; öteki örneklere dokunmaz
 $ErrorActionPreference = 'Stop'
 $out = Join-Path $PSScriptRoot '..\tests\fixtures\udf-sentetik'
 New-Item -ItemType Directory -Force $out | Out-Null
@@ -65,6 +66,40 @@ function Doc([string]$elements, [string]$fmt = '1.8', [string]$orient = '1') {
 $tnr = @{ family = 'Times New Roman' }
 function B([string]$s) { T $s @{ bold = 'true'; family = 'Times New Roman' } }
 function N([string]$s) { T $s $tnr }
+
+# ---- iç içe tablolu "takip talebi": sütun oranları ve sayfadan uzun bir satır ----
+function W([string]$s, [hashtable]$pa = @{}) { P $pa @(N $s) }
+function SpanTbl([string]$spans, [object[]]$rows, [string]$border = 'borderCell') {
+    $r = foreach ($row in $rows) { '<row>' + (($row | ForEach-Object { "<cell>$_</cell>" }) -join '') + '</row>' }
+    "<table border=`"$border`" columnSpans=`"$spans`">$($r -join '')</table>"
+}
+New-Doc
+$head = W 'TAKİP TALEBİ (uydurma örnek)' @{ Alignment = '1' }
+$r1 = @((W '1'), (SpanTbl '60,140' @(, @((W 'Alacaklı'), (W 'Deneme Örnek, Uydurma Mahallesi Hayali Sokak No: 0 Ankara')))))
+$r2 = @((W '2'), (SpanTbl '60,140' @(, @((W 'Borçlu'), (SpanTbl '1,1' @(, @((W 'Hayali Ticaret Limited Şirketi'), (W 'Vergi No: 0000000000'))))))))
+$long = (1..70 | ForEach-Object { W "Kalem $_ : uydurma alacak açıklaması, ğüşıöç ĞÜŞİÖÇ, tutarı 1.000,00 TL olup işleyen faiziyle birlikte istenmektedir." }) -join ''
+$r3 = @((W '3'), $long)
+$tail = W 'Yukarıda yazılı alacağın tahsili talep olunur.'
+Write-Udf 'ic-ice-tablo.udf' @{ 'content.xml' = (Doc ($head + (SpanTbl '20,180' @($r1, $r2, $r3)) + $tail)) }
+
+# ---- karar: üst bilgi, numaralı liste, imza bloğu, webID, doğrulama kodu, alt bilgi cümlesi ve sayfa numarası ----
+New-Doc
+$hdr = '<header startPage="1">' + (W 'Esas No: 2026/000 Karar No: 2026/000' @{ Alignment = '2' }) + '</header>'
+$ftr = '<footer pageNumber-fontBold="false" pageNumber-fontItalic="false" pageNumber-fontSize="11" pageNumber-seperator="/">' +
+    (W 'Bu belge uydurma bir örnektir; hiçbir hukuki değeri yoktur.' @{ Alignment = '1' }) + '</footer>'
+$title = P @{ Alignment = '1' } @(B 'ÖRNEK 0. ASLİYE HUKUK MAHKEMESİ GEREKÇELİ KARAR')
+$ts = '90.0:0:0'
+$parties = (P @{ TabSet = $ts } @((B 'DAVACI'), (Tab), (N ': Deneme Örnek'))) + (P @{ TabSet = $ts } @((B 'DAVALI'), (Tab), (N ': Hayali Ticaret Limited Şirketi')))
+$story = (1..30 | ForEach-Object { W "Dosyadaki uydurma delil $_ incelendi; taraf beyanları ve bilirkişi raporu birlikte değerlendirildi." @{ Alignment = '3'; FirstLineIndent = '28.0' } }) -join ''
+$list = (@('Davanın KABULÜNE,', 'Uydurma alacağın davalıdan tahsiline,', 'Yargılama giderlerinin davalıya yükletilmesine,') | ForEach-Object {
+        W $_ @{ Numbered = 'true'; ListId = '1'; ListLevel = '1'; SecListTypeLevel1 = 'NUMBER_TYPE_CHAR_SMALL_PARANTHESE'; LeftIndent = '25.0'; Alignment = '3' } }) -join ''
+$sig = (P @{ Alignment = '2' } @((N "Kâtip 000000`t`t`tHâkim 000000"))) + (P @{ Alignment = '2' } @((N "e-imzalıdır`t`t`te-imzalıdır")))
+$kararXml = (Doc ($hdr + $ftr + $title + $parties + $story + $list + $sig)).Replace('<elements ', '<webID id="UyD0rMa - KoD1234 - OrNeK56 - 7890abc="/><elements ')
+$kararProps = '<?xml version="1.0" encoding="UTF-8" standalone="no"?><!DOCTYPE properties SYSTEM "http://java.sun.com/dtd/properties.dtd"><properties><entry key="uyapdogrulamakodu">UyDuRmA00KoD11</entry></properties>'
+Write-Udf 'karar.udf' @{ 'content.xml' = $kararXml; 'documentproperties.xml' = $kararProps }
+# aynı karar, okunamayan imza dosyasıyla
+Write-Udf 'imza-bozuk-kodlu.udf' @{ 'content.xml' = $kararXml; 'documentproperties.xml' = $kararProps; 'sign.sgn' = [byte[]](0x13, 0x37, 0xA5, 0x5A, 0x00, 0xFF) }
+if ($OnlyKarar) { Write-Host 'Tamam: ic-ice-tablo.udf, karar.udf, imza-bozuk-kodlu.udf'; exit }
 
 # ---- belgeler ----
 function Petition-Doc { New-Doc

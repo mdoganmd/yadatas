@@ -408,6 +408,7 @@ pub struct UdfInfoDto {
     pub sign_read: bool,
     pub signers: Vec<UdfSignerDto>,
     pub verify_code: Option<String>,
+    pub incomplete: bool,
 }
 
 #[derive(Debug, Serialize)]

@@ -23,7 +23,7 @@ impl UdfSigner {
 pub fn udf_meta(signers: &[UdfSigner], verify_code: Option<&str>) -> UdfMeta {
     let verify_code = verify_code.filter(|c| !c.is_empty());
     if signers.is_empty() {
-        return UdfMeta::default();
+        return UdfMeta { verify_code: verify_code.map(str::to_string), ..Default::default() };
     }
     let mut parts: Vec<String> = signers
         .iter()
@@ -38,6 +38,7 @@ pub fn udf_meta(signers: &[UdfSigner], verify_code: Option<&str>) -> UdfMeta {
     UdfMeta {
         subject: Some("E-imzalı UDF'den çevrildi; imza PDF'te geçerli değildir".into()),
         keywords: Some(parts.join("; ")),
+        verify_code: verify_code.map(str::to_string),
     }
 }
 
@@ -227,5 +228,8 @@ mod tests {
         assert_eq!(udf_meta(&[s("A B", "t")], Some("")).keywords.as_deref(), Some("A B t"));
         let e = udf_meta(&[], Some("XYZ"));
         assert!(e.subject.is_none() && e.keywords.is_none());
+        // Doğrulama kodu imzacı olmasa da taşınır (QR).
+        assert_eq!(e.verify_code.as_deref(), Some("XYZ"));
+        assert_eq!(m.verify_code.as_deref(), Some("XYZ"));
     }
 }

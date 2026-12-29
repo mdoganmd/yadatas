@@ -6,6 +6,7 @@ mod html;
 mod parse;
 mod render;
 pub mod sign;
+mod stamp;
 #[cfg(test)]
 mod render_tests;
 #[cfg(test)]
@@ -34,6 +35,8 @@ pub struct UdfContent {
     pub body: Vec<Block>,
     pub header: Option<HeaderFooter>,
     pub footer: Option<HeaderFooter>,
+    /// UYAP satırındaki kod; tek satır, 1–128 karakter.
+    pub web_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,8 +114,16 @@ pub struct Run {
 
 #[derive(Clone, Debug)]
 pub struct Table {
-    pub rows: Vec<Vec<Vec<Block>>>,
+    pub rows: Vec<Row>,
     pub border: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub cells: Vec<Vec<Block>>,
+    /// Sütun oranları; boşsa sütunlar eşit, doluysa hücre sayısı kadar ve hepsi pozitif.
+    pub spans: Vec<f32>,
+    pub min_height: f32,
 }
 
 #[derive(Clone, Debug)]

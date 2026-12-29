@@ -462,6 +462,8 @@ function WindowApp({ settings, setSettingsState }: {
   useEffect(() => { if (mergeOpen || organizeOpen) setSettingsOpen(false); }, [mergeOpen, organizeOpen]); // sayfanın altında kalan ayar paneli tıklanamaz
 
   const reloading = useRef(new Set<number>());
+  const [incompleteClosed, setIncompleteClosed] = useState<ReadonlySet<number>>(new Set()); // "eksik metin" uyarısı kapatılan belgeler
+  const reopenIncomplete = useCallback((docId: number) => setIncompleteClosed((s) => new Set([...s].filter((d) => d !== docId))), []);
   const [reloadConfirm, setReloadConfirm] = useState<number | null>(null);
   const reloadTab = useCallback(async (id: number) => {
     const x = get().tabs.find((v) => v.id === id);
@@ -475,6 +477,7 @@ function WindowApp({ settings, setSettingsState }: {
       const fresh = await withEdit(docId, () => reloadDocument(docId));
       if (get().tabs.find((v) => v.id === id)?.doc?.docId !== docId) return;
       findMarks.current.delete(docId);
+      reopenIncomplete(docId);
       seenPages.current.set(docId, new Set()); // diskten gelen sayfalar aynı kimliklerle döner: taranmış sayfa yanıtı yeniden sorulsun
       dispatch({ type: "reloaded", tabId: id, doc: fresh });
       setOrganizeTabs((l) => l.filter((o) => o.tabId !== id));
@@ -485,7 +488,7 @@ function WindowApp({ settings, setSettingsState }: {
       setNotice(null);
     } catch (e) { setNotice(errorText(e instanceof CoreError ? e.code : "internal"), ERR); }
     finally { reloading.current.delete(id); }
-  }, [get, dispatch, setNotice, dropFormState, invalidateCaches]);
+  }, [get, dispatch, setNotice, dropFormState, invalidateCaches, reopenIncomplete]);
 
   // Kalıcı uyarı sekmenin durumundan türetilir; geçici bildirim bitince yeniden görünür.
   const externalNotice: Notice | null = tab?.external ? {
@@ -497,6 +500,11 @@ function WindowApp({ settings, setSettingsState }: {
         if (tab.recovered) setReloadConfirm(tab.id);
         else void reloadTab(tab.id);
       } } } : {}),
+  } : null;
+
+  const incompleteNotice: Notice | null = tab && doc?.udf?.incomplete && !incompleteClosed.has(doc.docId) ? {
+    id: -1e9 - tab.id, kind: "error", sticky: true, closable: true, wrap: true, text: t("udf.incomplete"), // dış değişiklik uyarısıyla (-tab.id) çakışmaz
+    onClose: () => setIncompleteClosed((s) => new Set(s).add(doc.docId)),
   } : null;
 
   extShown.current = !!externalNotice;
@@ -882,8 +890,9 @@ function WindowApp({ settings, setSettingsState }: {
     findMarks.current.delete(docId);
     for (const n of ["font", "downscaled", "signedApply", "noAnnotate"]) notified.current.delete(`${docId}:${n}`);
     dropFormState(docId);
+    reopenIncomplete(docId);
     ocr.forget(docId);
-  }, [dropFormState, dropPageCache, ocr.forget]);
+  }, [dropFormState, dropPageCache, ocr.forget, reopenIncomplete]);
 
   const closeTab = useCallback((id: number) => {
     const x = get().tabs.find((v) => v.id === id);
@@ -1969,7 +1978,7 @@ function WindowApp({ settings, setSettingsState }: {
           )}
           {doc && <Thumbnails key={`t:${doc.docId}:${cacheGen}`} doc={viewerDoc ?? doc} page={page} hitPages={marked} onGoToPage={(n) => setJumpTo({ page: n, offsetFrac: 0 })} open={thumbsOn} ready={paintedDoc === doc.docId} width={thumbsW} onResize={setThumbsLive}
             onResizeEnd={(w) => { setThumbsLive(null); changeSettings({ thumbsWidth: w }); }} />}
-          <NoticeBar notice={noticeBox ?? externalNotice} hoverText={hover} onDismiss={dismissNotice} progress={ocr.job && ocr.job.tabId === tab?.id && noticeBox?.text !== t("update.busy") /* ilerleme uyarıyı örter; bu uyarı görünmeli */ ? { done: ocr.job.done, total: ocr.job.total, onCancel: ocr.cancel } : null} />
+          <NoticeBar notice={noticeBox ?? externalNotice ?? incompleteNotice} hoverText={hover} onDismiss={dismissNotice} progress={ocr.job && ocr.job.tabId === tab?.id && noticeBox?.text !== t("update.busy") /* ilerleme uyarıyı örter; bu uyarı görünmeli */ ? { done: ocr.job.done, total: ocr.job.total, onCancel: ocr.cancel } : null} />
           {propsMounted && doc && tab && (
             <Suspense fallback={null}>
               <PropertiesPanel open={propsOn} doc={doc} path={tab.path ?? ""} onClose={() => setPropsOpen(false)} onError={(m) => setNotice(m, ERR)} />

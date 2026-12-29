@@ -277,7 +277,7 @@ beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   setFullscreen.mockReset(); setFullscreen.mockResolvedValue(); isFullscreen.mockReset(); isFullscreen.mockResolvedValue(false); offResize.mockClear();
   docs.a = mk(1, "a.pdf"); docs.b = mk(2, "b.pdf"); docs.zero = mk(7, "zero.pdf", 0); docs.long = mk(8, "long.pdf", 1000);
-  docs.u = { ...mk(20, "d.udf"), udf: { signed: true, signRead: true, signers: [{ name: "Ayşe Örnek", issuer: "Örnek Sertifika", signedAt: null }], verifyCode: "AB12CD34" } };
+  docs.u = { ...mk(20, "d.udf"), udf: { signed: true, signRead: true, signers: [{ name: "Ayşe Örnek", issuer: "Örnek Sertifika", signedAt: null }], verifyCode: "AB12CD34", incomplete: false } };
   docs.r = { ...docs.a, docId: 5, fileName: "r.pdf", resume: { page: 2, zoom: 1.5, offsetFrac: 0.5, book: false } };
   fontDocs.clear(); downAfterFirst.clear(); screenRenderCount.clear(); gateDoc1 = null;
   screenBitmapSize = { width: 1, height: 1 };
@@ -4963,6 +4963,45 @@ describe("UDF tab (5A)", () => {
     await userEvent.click(screen.getByRole("button", { name: t("udf.signTip") }));
     fireEvent.keyDown(window, { key: "Tab", ctrlKey: true });
     expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("d.udf");
+  });
+});
+
+describe("UDF missing text warning", () => {
+  const start = async (incomplete: boolean) => {
+    docs.u = { ...docs.u, udf: { ...docs.u.udf!, incomplete } };
+    reloadDocument.mockImplementation(async () => docs.u);
+    render(<App initialSettings={DEFAULT_SETTINGS} />); await flush();
+    await open("a");
+    await act(async () => { dropHandler({ payload: { type: "drop", paths: ["d.udf"] } }); });
+    await flush();
+  };
+  const next = async () => { await userEvent.keyboard("{Control>}{Tab}{/Control}"); await flush(); };
+  const poll = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(FILE_CHECK_MS); }); };
+  it("stays until closed, does not come back on tab switch, comes back after reload", async () => {
+    await start(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(NOTICE_MS * 2); });
+    expect(noticeBar().getByRole("alert")).toHaveTextContent(t("udf.incomplete"));
+    await next();
+    expect(screen.queryByText(t("udf.incomplete"))).toBeNull(); // PDF sekmesi
+    await next();
+    await userEvent.click(noticeBar().getByRole("button", { name: t("notice.close") }));
+    expect(screen.queryByText(t("udf.incomplete"))).toBeNull();
+    await next(); await next();
+    expect(screen.queryByText(t("udf.incomplete"))).toBeNull();
+    fileStatus.mockImplementation(async (id: number) => (id === 20 ? "changed" : "same")); await poll();
+    fileStatus.mockResolvedValue("same");
+    await userEvent.click(screen.getByRole("button", { name: t("external.reload") })); await flush();
+    expect(screen.getByText(t("udf.incomplete"))).toBeInTheDocument();
+  });
+  it("the external change notice comes first", async () => {
+    await start(true);
+    fileStatus.mockImplementation(async (id: number) => (id === 20 ? "changed" : "same")); await poll();
+    expect(screen.getByText(t("external.changed"))).toBeInTheDocument();
+    expect(screen.queryByText(t("udf.incomplete"))).toBeNull();
+  });
+  it("shows nothing for a complete document", async () => {
+    await start(false);
+    expect(screen.queryByText(t("udf.incomplete"))).toBeNull();
   });
 });
 

@@ -1,0 +1,113 @@
+diff --git a/mupdf/source/html/css-apply.c b/mupdf/source/html/css-apply.c
+index ddf6c17..278c2cc 100644
+--- a/mupdf/source/html/css-apply.c
++++ b/mupdf/source/html/css-apply.c
+@@ -2005,6 +2005,8 @@ fz_apply_css_style(fz_context *ctx, fz_html_font_set *set, fz_css_style *style,
+ 		int is_bold = is_bold_from_font_weight(font_weight);
+ 		int is_italic = is_italic_from_font_style(font_style);
+ 		style->small_caps = !strcmp(font_variant, "small-caps");
++		/* UDF dizgisi: olcum harf araligi (kern) kullanmaz, cizim de kullanmasin. */
++		style->no_kern = !strcmp(font_variant, "yd-no-kern");
+ 		value = value_from_property(match, PRO_FONT_FAMILY);
+ 		for (; value; value = value->next)
+ 		{
+diff --git a/mupdf/source/html/html-imp.h b/mupdf/source/html/html-imp.h
+index 4a3f07a..28763e4 100644
+--- a/mupdf/source/html/html-imp.h
++++ b/mupdf/source/html/html-imp.h
+@@ -317,6 +317,7 @@ struct fz_css_style_s
+ 	unsigned int border_style_2 : 4;
+ 	unsigned int border_style_3 : 4;
+ 	unsigned int small_caps : 1;
++	unsigned int no_kern : 1;
+ 	unsigned int text_decoration: 2;
+ 	unsigned int overflow_wrap : 1;
+ 	unsigned int position : 2;
+diff --git a/mupdf/source/html/html-layout.c b/mupdf/source/html/html-layout.c
+index 1704862..799ca08 100644
+--- a/mupdf/source/html/html-layout.c
++++ b/mupdf/source/html/html-layout.c
+@@ -126,6 +126,7 @@ typedef struct string_walker
+ 	int script;
+ 	int language;
+ 	int small_caps;
++	int no_kern;
+ 	fz_font *font;
+ 	fz_font *next_font;
+ 	hb_glyph_position_t *glyph_pos;
+@@ -169,7 +170,7 @@ static int quick_ligature(fz_context *ctx, string_walker *walker, unsigned int *
+ 	return *in += 1, walker->glyph_info[i].codepoint;
+ }
+ 
+-static void init_string_walker(fz_context *ctx, string_walker *walker, hb_buffer_t *hb_buf, int rtl, fz_font *font, int script, int language, int small_caps, const char *text, int cluster_as_graphemes)
++static void init_string_walker(fz_context *ctx, string_walker *walker, hb_buffer_t *hb_buf, int rtl, fz_font *font, int script, int language, int small_caps, int no_kern, const char *text, int cluster_as_graphemes)
+ {
+ 	walker->ctx = ctx;
+ 	walker->hb_buf = hb_buf;
+@@ -183,6 +184,7 @@ static void init_string_walker(fz_context *ctx, string_walker *walker, hb_buffer
+ 	walker->font = NULL;
+ 	walker->next_font = NULL;
+ 	walker->small_caps = small_caps;
++	walker->no_kern = no_kern;
+ 	walker->graphemes = cluster_as_graphemes;
+ }
+ 
+@@ -199,10 +201,11 @@ static const hb_feature_t small_caps_feature[1] = {
+ };
+ 
+ /* ToUnicode, ligatur glifleri icin karakter dizisi yazmaz (kopyalama/arama bozulur); ligatur kapali. */
+-static const hb_feature_t no_ligature_features[3] = {
++static const hb_feature_t no_ligature_features[4] = {
+ 	{ HB_TAG('l','i','g','a'), 0, 0, (unsigned int)-1 },
+ 	{ HB_TAG('c','l','i','g'), 0, 0, (unsigned int)-1 },
+-	{ HB_TAG('d','l','i','g'), 0, 0, (unsigned int)-1 }
++	{ HB_TAG('d','l','i','g'), 0, 0, (unsigned int)-1 },
++	{ HB_TAG('k','e','r','n'), 0, 0, (unsigned int)-1 } /* yalniz no_kern iken */
+ };
+ 
+ static int walk_string(string_walker *walker)
+@@ -283,7 +286,7 @@ static int walk_string(string_walker *walker)
+ 			if (walker->small_caps)
+ 				hb_shape(hb->shaper_handle, walker->hb_buf, small_caps_feature, nelem(small_caps_feature));
+ 			else
+-				hb_shape(hb->shaper_handle, walker->hb_buf, no_ligature_features, nelem(no_ligature_features));
++				hb_shape(hb->shaper_handle, walker->hb_buf, no_ligature_features, nelem(no_ligature_features) - !walker->no_kern);
+ 			Memento_stopLeaking();
+ 		}
+ 
+@@ -347,7 +350,7 @@ static void measure_string_w(fz_context *ctx, fz_html_flow *node, hb_buffer_t *h
+ 	const char *s;
+ 	node->w = 0;
+ 	s = get_node_text(ctx, node);
+-	init_string_walker(ctx, &walker, hb_buf, node->bidi_level & 1, node->box->style->font, node->script, node->markup_lang, node->box->style->small_caps, s, 0);
++	init_string_walker(ctx, &walker, hb_buf, node->bidi_level & 1, node->box->style->font, node->script, node->markup_lang, node->box->style->small_caps, node->box->style->no_kern, s, 0);
+ 	while (walk_string(&walker))
+ 	{
+ 		int x = 0;
+@@ -729,7 +732,7 @@ static void break_word_for_overflow_wrap(fz_context *ctx, fz_html_flow *node, la
+ 	if ((node->bidi_level & 1) == 0)
+ 	{
+ 		/* Left 2 Right */
+-		init_string_walker(ctx, &walker, hb_buf, 0 /* L2R */, node->box->style->font, node->script, node->markup_lang, node->box->style->small_caps, text, 1);
++		init_string_walker(ctx, &walker, hb_buf, 0 /* L2R */, node->box->style->font, node->script, node->markup_lang, node->box->style->small_caps, node->box->style->no_kern, text, 1);
+ 		while (walk_string(&walker))
+ 		{
+ 			unsigned int i;
+@@ -779,7 +782,7 @@ static void break_word_for_overflow_wrap(fz_context *ctx, fz_html_flow *node, la
+ 	else
+ 	{
+ 		/* Right 2 Left */
+-		init_string_walker(ctx, &walker, hb_buf, 1 /* R2L */, node->box->style->font, node->script, node->markup_lang, node->box->style->small_caps, text, 1);
++		init_string_walker(ctx, &walker, hb_buf, 1 /* R2L */, node->box->style->font, node->script, node->markup_lang, node->box->style->small_caps, node->box->style->no_kern, text, 1);
+ 		while (walk_string(&walker))
+ 		{
+ 			unsigned int i;
+@@ -4285,7 +4288,7 @@ static int draw_flow_box(fz_context *ctx, fz_html_box *box, float page_top, floa
+ 				trm.f = y - page_top;
+ 
+ 				s = get_node_text(ctx, node);
+-				init_string_walker(ctx, &walker, hb_buf, node->bidi_level & 1, style->font, node->script, node->markup_lang, style->small_caps, s, 0);
++				init_string_walker(ctx, &walker, hb_buf, node->bidi_level & 1, style->font, node->script, node->markup_lang, style->small_caps, style->no_kern, s, 0);
+ 				while (walk_string(&walker))
+ 				{
+ 					float node_scale = node->box->s.layout.em / walker.scale;

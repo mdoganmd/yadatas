@@ -12,7 +12,7 @@ const signers = [
 
 describe("SignatureCard", () => {
   it("lists signers in order with count, code and warning", () => {
-    render(<SignatureCard udf={{ signed: true, signRead: true, signers, verifyCode: "AB12CD34" }} onClose={vi.fn()} />);
+    render(<SignatureCard udf={{ signed: true, signRead: true, signers, verifyCode: "AB12CD34", incomplete: false }} onClose={vi.fn()} />);
     const rows = screen.getAllByRole("listitem");
     expect(rows[0]).toHaveTextContent("Ayşe Örnek");
     expect(rows[0]).toHaveTextContent("Örnek Sertifika A");
@@ -23,19 +23,19 @@ describe("SignatureCard", () => {
     expect(screen.getByText(t("udf.notVerified"))).toBeInTheDocument();
   });
   it("shows the unreadable text but keeps the warning when signRead is false", () => {
-    render(<SignatureCard udf={{ signed: true, signRead: false, signers: [], verifyCode: null }} onClose={vi.fn()} />);
+    render(<SignatureCard udf={{ signed: true, signRead: false, signers: [], verifyCode: null, incomplete: false }} onClose={vi.fn()} />);
     expect(screen.getByText(t("udf.signUnreadable"))).toBeInTheDocument();
     expect(screen.queryByRole("listitem")).toBeNull();
     expect(screen.getByText(t("udf.notVerified"))).toBeInTheDocument();
   });
   it("uses the singular count text for one signer in English", () => {
     setLang("en");
-    render(<SignatureCard udf={{ signed: true, signRead: true, signers: signers.slice(0, 1), verifyCode: null }} onClose={vi.fn()} />);
+    render(<SignatureCard udf={{ signed: true, signRead: true, signers: signers.slice(0, 1), verifyCode: null, incomplete: false }} onClose={vi.fn()} />);
     expect(screen.getByText("1 signature")).toBeInTheDocument();
   });
   it("closes with Esc, the close button and Tamam", async () => {
     const onClose = vi.fn();
-    render(<SignatureCard udf={{ signed: true, signRead: true, signers, verifyCode: null }} onClose={onClose} />);
+    render(<SignatureCard udf={{ signed: true, signRead: true, signers, verifyCode: null, incomplete: false }} onClose={onClose} />);
     await userEvent.keyboard("{Escape}");
     await userEvent.click(screen.getByRole("button", { name: t("win.close") }));
     await userEvent.click(screen.getByRole("button", { name: t("result.ok") }));

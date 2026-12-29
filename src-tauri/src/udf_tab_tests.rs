@@ -34,6 +34,7 @@ fn opens_udf_into_temp() {
     assert_eq!(temp.extension().unwrap(), "pdf");
     assert_eq!(temp.file_stem().unwrap().len(), 16);
     assert_eq!(entry.source, fx("duz-dilekce.udf"));
+    assert!(!entry.incomplete);
     assert!(DocWorker::spawn(temp, None).unwrap().info().page_count >= 1);
 }
 
@@ -67,6 +68,22 @@ fn signers_in_entry() {
     let u = s.udf(bad).unwrap();
     assert!(u.signers.is_err() && u.signed);
     drop(d);
+}
+
+#[test]
+fn unsigned_and_unreadable_signature_still_draw_the_code() {
+    let (d, _) = setup("code");
+    for name in ["karar.udf", "imza-bozuk-kodlu.udf"] {
+        let (temp, _) = open_udf(&d.join("data"), &fx(name)).unwrap();
+        let worker = DocWorker::spawn(temp, None).unwrap();
+        let page = worker.render(0, 2., 0).unwrap();
+        // QR'ın yeri (sağ ve alt kenardan 29 ve 22 pt, 30 pt kare): kod verilmezse burası boş kalır.
+        let dark = (page.height - 104..page.height - 44)
+            .flat_map(|y| (page.width - 118..page.width - 58).map(move |x| ((y * page.width + x) * 4) as usize))
+            .filter(|&i| page.rgba[i] < 128)
+            .count();
+        assert!(dark > 600, "{name}: {dark}");
+    }
 }
 
 #[test]
@@ -107,7 +124,8 @@ fn reload_reconverts_udf() {
     assert_eq!(source_status(&s, id), Some("changed"));
     let info = reload_document_inner(&s, &Recovery::new(&d), id).unwrap();
     assert_eq!(info.file_name, "a.udf");
-    assert!(info.udf.unwrap().signers.len() == 2);
+    let udf = info.udf.unwrap();
+    assert!(udf.signers.len() == 2 && !udf.incomplete);
     assert!(s.file(id).unwrap().0.to_string_lossy().ends_with("a.udf"));
     let new = s.udf(id).unwrap().temp;
     assert!(!old.exists() && new.exists() && old != new);
